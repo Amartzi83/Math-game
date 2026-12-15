@@ -94,6 +94,39 @@
   }
   function addStars(n) { const p = me(); p.stars = (p.stars || 0) + n; save(); updateTopbar(); }
 
+  // ---------------- סגנון למידה: איזו דרך הסבר עובדת לכל ילד/ה ----------------
+  const STYLES = {
+    visual: { name: 'ציורים ופסים', icon: '🎨' },
+    story: { name: 'סיפורים מהחיים', icon: '🍪' },
+    line: { name: 'קו המספרים וקפיצות', icon: '📏' },
+    steps: { name: 'כללים ופירוק לשלבים', icon: '🧩' }
+  };
+  function styleStats(p) { p = p || me(); p.styles = p.styles || {}; return p.styles; }
+  function styleRecord(style, ok) {
+    if (!style || !STYLES[style]) return;
+    const st = styleStats();
+    st[style] = st[style] || { yes: 0, no: 0 };
+    st[style][ok ? 'yes' : 'no']++;
+    save();
+  }
+  // ציון: כמה פעמים ההסבר הזה עזר (עם "החלקה" כדי שלא נסיק מסקנות מפעם אחת)
+  function styleScore(style, p) {
+    const x = styleStats(p)[style];
+    return x ? (x.yes + 1) / (x.yes + x.no + 2) : 0.5;
+  }
+  // הסגנון המועדף – רק כשיש מספיק עדות
+  function bestStyle(p) {
+    const st = styleStats(p);
+    let best = null;
+    Object.keys(STYLES).forEach(k => {
+      const x = st[k];
+      if (x && x.yes >= 1 && styleScore(k, p) >= 0.6 && (!best || styleScore(k, p) > styleScore(best, p))) best = k;
+    });
+    return best;
+  }
+  function altForStyle(topic, style) { return topic.alternatives.find(a => a.style === style); }
+
+
   // ---------------- לשון פנייה ----------------
   const g = (f, m) => (me() && me().gender === 'm' ? m : f);
   const N = () => U.esc(me() ? me().name : '');
@@ -192,6 +225,7 @@
   function clearTimers() { timers.forEach(t => { clearTimeout(t); clearInterval(t); }); timers = []; }
   function screen(html, cls) {
     clearTimers(); keyHandler = null;
+    if (MG.scratch) MG.scratch.close();
     const el = $('#screen');
     el.className = 'screen ' + (cls || '');
     el.innerHTML = html;
@@ -443,21 +477,31 @@
       order = all.slice(st).concat(all.slice(0, st));
       t.altIndex = (st + 1) % all.length; save();
     }
+    if (opts.exclude !== undefined) order = order.filter(k => k !== opts.exclude);
+    // הדרך שהכי עובדת לילד/ה הזה/ו – קודם
+    const pref = opts.prefer;
+    order.sort((x, y) => {
+      const d = styleScore(topic.alternatives[y].style) - styleScore(topic.alternatives[x].style);
+      if (Math.abs(d) > 0.05) return d;
+      return (y === pref) - (x === pref);
+    });
     let pos = 0;
     const showOne = () => {
       const alt = topic.alternatives[order[pos]];
       say(pos === 0 ? `${g('בואי', 'בוא')} ננסה להסביר בדרך אחרת: <b>${alt.title}</b>`
         : `אין בעיה! הנה דרך <b>חדשה לגמרי</b>: <b>${alt.title}</b> 💡`, 'wow');
+      const isMine = bestStyle() === alt.style;
       const slides = alt.slides.map((sl, k) => k === 0
-        ? Object.assign({}, sl, { title: `<span class="alt-count">דרך ${pos + 1} מתוך ${order.length}</span><br>${sl.title}` }) : sl);
+        ? Object.assign({}, sl, { title: `<span class="alt-count">דרך ${pos + 1} מתוך ${order.length}</span>${isMine ? ' <span class="alt-count mine">✨ השיטה שלך</span>' : ''}<br>${sl.title}` }) : sl);
       slideViewer(slides, {
         crumb: `${topic.title} › דרך אחרת: ${alt.title}`,
         onBack: () => screenTopic(topic),
         onDone: () => askUnderstood(topic, {
           what: 'ההסבר הזה',
-          onYes: () => { say(`מעולה! ${g('ידעתי שתביני', 'ידעתי שתבין')} 🎉`, 'happy'); addStars(2); onDone(); },
+          onYes: () => { styleRecord(alt.style, true); say(`מעולה! ${g('ידעתי שתביני', 'ידעתי שתבין')} 🎉`, 'happy'); addStars(2); onDone(); },
           onAgain: () => showOne(),
           onNo: () => {
+            styleRecord(alt.style, false);
             pos++;
             if (pos < order.length) return showOne();
             askHelp(topic, {
@@ -524,29 +568,68 @@
     }, m.el);
   }
 
+  // מוסיף לשיעור שקופית "בשיטה שלך" – לפי הדרך שעבדה הכי טוב לילד/ה
+  function withMyStyle(topic, slides) {
+    const st = bestStyle();
+    const alt = st && altForStyle(topic, st);
+    if (!alt) return { slides, altIndex: undefined };
+    const extra = alt.slides.map((sl, k) => Object.assign({}, sl, {
+      title: (k === 0 ? `<span class="alt-count mine">✨ בשיטה שלך: ${STYLES[st].icon} ${STYLES[st].name}</span><br>` : '') + sl.title
+    }));
+    return { slides: slides.concat(extra), altIndex: topic.alternatives.indexOf(alt) };
+  }
+  // כפתור "הסבר בשיטה שלי" אחרי טעות בתרגול
+  function styleHelpBtn(topic) {
+    const st = bestStyle();
+    return `<button class="btn small" id="stylehelp">${st ? `${STYLES[st].icon} הסבר בשיטה שלי` : '🧑‍🏫 הסבר בדרך אחרת'}</button>`;
+  }
+  function bindStyleHelp(root, topic) {
+    const b = $('#stylehelp', root);
+    if (!b) return;
+    b.addEventListener('click', () => {
+      SFX.click();
+      const ordered = topic.alternatives.slice().sort((x, y) => styleScore(y.style) - styleScore(x.style));
+      let i = 0;
+      const show = () => {
+        const alt = ordered[i];
+        const prevKey = keyHandler; keyHandler = null;
+        const md = modal(`<div class="modal-slide"><h2>${STYLES[alt.style] ? STYLES[alt.style].icon : ''} ${alt.slides[0].title}</h2>${alt.slides[0].html}</div>
+          <div class="row center"><button class="btn primary" data-a="yes">👍 הבנתי</button>
+          ${i < ordered.length - 1 ? '<button class="btn" data-a="no">🤔 עוד דרך</button>' : ''}<button class="btn ghost" data-a="close">סגירה</button></div>`);
+        on('[data-a]', (e, x) => {
+          md.close(); keyHandler = prevKey;
+          if (x.dataset.a === 'yes') { styleRecord(alt.style, true); say(MSG.correct(), 'happy'); }
+          if (x.dataset.a === 'no') { styleRecord(alt.style, false); i++; show(); }
+        }, md.el);
+      };
+      show();
+    });
+  }
   function startLesson(topic) {
     say(`${g('מוכנה', 'מוכן')}? מתחילים את השיעור! ${g('לחצי', 'לחץ')} "הבא" כדי להתקדם 👉`, 'happy');
-    slideViewer(topic.lesson, {
+    const mine = withMyStyle(topic, topic.lesson);
+    slideViewer(mine.slides, {
       crumb: `${topic.title} › שיעור`,
       onBack: () => screenTopic(topic),
       onDone: () => askUnderstood(topic, {
         what: 'השיעור',
         onYes: () => { const t = tp(topic); t.lesson = true; save(); addStars(3); confetti(); say(`יופי! קיבלת 3 ⭐. עכשיו לתחנה 2 – שיטת הפתרון!`, 'happy'); screenTopic(topic); },
         onAgain: () => startLesson(topic),
-        onNo: () => explainFlow(topic, () => { const t = tp(topic); t.lesson = true; save(); screenTopic(topic); })
+        onNo: () => explainFlow(topic, () => { const t = tp(topic); t.lesson = true; save(); screenTopic(topic); }, { exclude: mine.altIndex })
       })
     });
   }
   function startMethod(topic) {
     say(`בכל דוגמה ${g('לחצי', 'לחץ')} על "👣 הצעד הבא" כדי לגלות את הפתרון צעד אחר צעד`, 'happy');
-    slideViewer(topic.method, {
+    const mine = withMyStyle(topic, topic.method);
+    slideViewer(mine.slides, {
       crumb: `${topic.title} › שיטת פתרון`,
       onBack: () => screenTopic(topic),
       onDone: () => askUnderstood(topic, {
         what: 'שיטת הפתרון',
         onYes: () => { const t = tp(topic); t.method = true; save(); addStars(3); confetti(); say(`${g('אלופה', 'אלוף')}! עכשיו בואו נשחק ונתרגל 🎮`, 'happy'); screenTopic(topic); },
         onAgain: () => startMethod(topic),
-        onNo: () => explainFlow(topic, () => { const t = tp(topic); t.method = true; save(); screenTopic(topic); })
+        onNo: () => explainFlow(topic, () => { const t = tp(topic); t.method = true; save(); screenTopic(topic); }, { exclude: mine.altIndex })
       })
     });
   }
@@ -577,28 +660,98 @@
     if (weak.length) say(`במשחקים אתן יותר שאלות על <b>${topic.skills[weak[0]].name}</b> – ככה מתחזקים! 💪`, 'think');
   }
 
-  // מקלדת מספרים
-  function keypadHTML() {
-    return `<div class="answer-display" id="disp">&nbsp;</div>
-      <div class="keypad" dir="ltr">
+  // ---------------- קלט תשובות: מספר / עשרוני / שבר / מאונך / בחירה ----------------
+  function encAns(q, v) { return q.type === 'fraction' ? U.fracKey(v) : String(v); }
+  function decAns(q, s) {
+    if (q.type === 'fraction') { const [w, n, d] = s.split('|').map(Number); return { w, n, d }; }
+    if (q.type === 'number') return Number(s);
+    return s;
+  }
+  function fmtAns(q, v) {
+    if (v === undefined || v === null) return '';
+    if (q.type === 'fraction') return U.frac(v);
+    if (q.type === 'decimal') return `<span dir="ltr">${U.esc(v)}</span>`;
+    return U.esc(String(v));
+  }
+  function isRight(q, v) {
+    if (q.check) return q.check(v);
+    if (q.type === 'choice') return v === q.answer;
+    if (q.type === 'number') return Number(v) === q.answer;
+    if (q.type === 'decimal') return Math.abs(parseFloat(v) - parseFloat(q.answer)) < 1e-9;
+    if (q.type === 'fraction') return U.fracEq(v, q.answer);
+    return false;
+  }
+  function keypadHTML(q) {
+    let disp;
+    if (q.type === 'fraction') {
+      disp = `<div class="answer-display frac-in" dir="ltr">
+        <button class="slot w" data-s="w" title="שלמים"></button>
+        <span class="fs"><button class="slot n" data-s="n"></button><button class="slot d" data-s="d"></button></span></div>
+        <div class="muted small center">${q.wantMixed ? 'כתבו שלמים (משמאל), מונה (למעלה) ומכנה (למטה)' : 'לוחצים על משבצת כדי לבחור אותה · ⇅ עובר למשבצת הבאה · שלמים – אם יש'}</div>`;
+    } else if (q.vertical) {
+      disp = U.vertical(q.vertical[0], q.vertical[1], { carryInputs: true, answerRow: true }) +
+        '<div class="muted small center">✍️ כותבים מהאחדות – מימין לשמאל, כמו במחברת. אפשר ללחוץ למעלה כדי לרשום "זוכרים".</div>';
+    } else disp = `<div class="answer-display" id="disp" dir="ltr">&nbsp;</div>`;
+    const extra = q.type === 'decimal' ? '<button class="key" data-k=".">.</button>'
+      : q.type === 'fraction' ? '<button class="key nxt" data-k="next">⇅</button>' : '<span></span>';
+    return `${disp}<div class="keypad" dir="ltr">
         ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button class="key" data-k="${n}">${n}</button>`).join('')}
-        <button class="key del" data-k="del">⌫</button><button class="key" data-k="0">0</button>
-        <button class="key ok" data-k="ok">✔</button>
+        ${extra}<button class="key" data-k="0">0</button><button class="key del" data-k="del">⌫</button>
+        <button class="key ok wide" data-k="ok">✔ בדיקה</button>
       </div>`;
   }
-  function bindKeypad(root, onSubmit) {
-    let val = '';
-    const disp = $('#disp', root);
-    const upd = () => { disp.innerHTML = val || '&nbsp;'; };
-    const press = k => {
-      if (k === 'del') val = val.slice(0, -1);
-      else if (k === 'ok') { if (val) onSubmit(parseInt(val, 10), () => { val = ''; upd(); }); return; }
-      else if (val.length < 5) val += k;
+  function bindKeypad(root, q, onSubmit) {
+    let press;
+    if (q.type === 'fraction') {
+      const st = { w: '', n: '', d: '' }, order = ['w', 'n', 'd'];
+      let act = 'n';
+      const upd = () => $$('.slot', root).forEach(b => { b.textContent = st[b.dataset.s]; b.classList.toggle('on', b.dataset.s === act); });
+      $$('.slot', root).forEach(b => b.addEventListener('click', () => { act = b.dataset.s; upd(); }));
+      press = k => {
+        if (k === 'next') act = order[(order.indexOf(act) + 1) % 3];
+        else if (k === 'del') { if (st[act]) st[act] = st[act].slice(0, -1); else act = order[Math.max(order.indexOf(act) - 1, 0)]; }
+        else if (k === 'ok') {
+          if (st.n && st.d && +st.d > 0) onSubmit({ w: +st.w || 0, n: +st.n, d: +st.d }, () => { st.w = st.n = st.d = ''; act = 'n'; upd(); });
+          else if (st.w && !st.n) onSubmit({ w: +st.w, n: 0, d: 1 }, () => { st.w = ''; upd(); });
+          else if (st.n && !st.d) { act = 'd'; say('חסר המכנה – המספר שלמטה 👇', 'think'); }
+          return upd();
+        } else if (k !== '.' && st[act].length < 3) st[act] += k;
+        upd();
+      };
       upd();
-    };
+    } else if (q.vertical) {
+      let val = '';
+      const cells = $$('#vans .vc', root);
+      const upd = () => cells.forEach((c, i) => { c.textContent = val[val.length - cells.length + i] || ''; });
+      $$('.cbtn', root).forEach(b => b.addEventListener('click', () => {
+        const v = b.textContent === '' ? 1 : (+b.textContent + 1) % 10;
+        b.textContent = v === 0 ? '' : v;
+      }));
+      press = k => {
+        if (k === 'del') val = val.slice(1);
+        else if (k === 'ok') { if (val) onSubmit(parseInt(val, 10), () => { val = ''; upd(); }); return; }
+        else if (/\d/.test(k) && val.length < cells.length) val = k + val;
+        upd();
+      };
+    } else {
+      let val = '';
+      const disp = $('#disp', root);
+      const upd = () => { disp.innerHTML = val || '&nbsp;'; };
+      press = k => {
+        if (k === 'del') val = val.slice(0, -1);
+        else if (k === 'ok') { if (val && val !== '.') onSubmit(q.type === 'decimal' ? val : parseInt(val, 10), () => { val = ''; upd(); }); return; }
+        else if (k === '.') { if (q.type === 'decimal' && !val.includes('.')) val = (val || '0') + '.'; }
+        else if (k === 'next') { /* ignore */ }
+        else if (val.length < 7) val += k;
+        upd();
+      };
+    }
     $$('.key', root).forEach(b => b.addEventListener('click', () => { SFX.click(); press(b.dataset.k); }));
     keyHandler = e => {
+      if (e.target && e.target.tagName === 'TEXTAREA') return;
       if (/^[0-9]$/.test(e.key)) press(e.key);
+      else if (e.key === '.' || e.key === ',') press('.');
+      else if (e.key === '/' || e.key === 'Tab' || e.key === 'ArrowDown') { e.preventDefault(); press('next'); }
       else if (e.key === 'Backspace') press('del');
       else if (e.key === 'Enter') press('ok');
     };
@@ -610,9 +763,19 @@
     if (mode === 'balloons') {
       const opts = U.shuffle([q.answer].concat(q.distractors.slice(0, 3)));
       const cols = ['#ff5d8f', '#4d96ff', '#ffd23f', '#3bceac', '#9b5de5', '#ff8c42'];
-      return `<div class="balloons">${opts.map((o, k) => `<button class="balloon" data-v="${o}" style="--c:${cols[k % cols.length]};--d:${k * 0.3}s"><span>${o}</span></button>`).join('')}</div>`;
+      return (q.vertical ? U.vertical(q.vertical[0], q.vertical[1]) : '') +
+        `<div class="balloons ${q.type === 'fraction' ? 'fr-balloons' : ''}">${opts.map((o, k) => `<button class="balloon" data-v="${U.esc(encAns(q, o))}" style="--c:${cols[k % cols.length]};--d:${k * 0.3}s"><span>${fmtAns(q, o)}</span></button>`).join('')}</div>`;
     }
-    return keypadHTML();
+    return keypadHTML(q);
+  }
+  // מחבר את אזור התשובה: onAnswer(value, button|null, reset|null)
+  function bindAnswer(root, q, mode, onAnswer) {
+    if (q.type === 'choice' || mode === 'balloons') {
+      $$('[data-v]', root).forEach(b => b.addEventListener('click', () => {
+        if (mode === 'balloons') SFX.pop(); else SFX.click();
+        onAnswer(decAns(q, b.dataset.v), b, null);
+      }));
+    } else bindKeypad(root, q, (v, reset) => onAnswer(v, null, reset));
   }
 
   // מסע הרקטה
@@ -627,7 +790,7 @@
         <div class="game-main">
           <div class="hud"><span id="combo"></span><span>⭐ +<b id="earned">0</b></span><span><b id="cnt">0</b>/${GOAL}</span></div>
           <div class="card qcard"><div class="q-level" id="qlevel"></div><div class="q-text" id="qtext"></div>
-            <button class="btn small hint-btn" id="hintbtn">💡 רמז</button><div class="hint hidden" id="hint"></div></div>
+            <button class="btn small hint-btn" id="hintbtn">💡 רמז</button> <button class="btn small hint-btn" id="scratchbtn">📝 דף עזר</button><div class="hint hidden" id="hint"></div></div>
           <div id="ans"></div>
           <div id="explain" class="card explain hidden"></div>
         </div>
@@ -647,11 +810,12 @@
       $('#hint').innerHTML = '💡 ' + q.hint; $('#hint').classList.add('hidden');
       $('#hintbtn').classList.remove('hidden');
       $('#explain').classList.add('hidden'); $('#explain').innerHTML = '';
-      const mode = Math.random() < 0.5 ? 'balloons' : 'keypad';
+      const mode = Math.random() < (q.vertical ? 0.3 : 0.5) ? 'balloons' : 'keypad';
+      MG.scratch.newQuestion(q.text + (q.vertical ? U.vertical(q.vertical[0], q.vertical[1]) : ''));
       const ans = $('#ans');
       ans.innerHTML = answerArea(q, mode);
       const check = (v, btn, reset) => {
-        const ok = q.type === 'choice' ? v === q.answer : Number(v) === q.answer;
+        const ok = isRight(q, v);
         if (ok) {
           if (tries === 0) { firstTry++; record(topic, skill, true); combo++; struggle = 0; } else combo = 0;
           correct++;
@@ -679,18 +843,18 @@
             say(MSG.wrong(), 'sad');
             const ex = $('#explain');
             ex.innerHTML = `<h3>${g('בואי', 'בוא')} נבין ביחד 🤓</h3>
-              <div>התשובה הנכונה: <b class="big">${q.answer}</b></div>${q.explain}
+              <div>התשובה הנכונה: <b class="big">${fmtAns(q, q.answer)}</b></div>${q.explain}
+              ${styleHelpBtn(topic)}
               <button class="btn primary" id="gotit">הבנתי, ממשיכים ←</button>`;
             ex.classList.remove('hidden');
             ex.scrollIntoView({ behavior: 'smooth', block: 'center' });
             $('#gotit').addEventListener('click', () => { SFX.click(); forceSkill = skill; next(); });
+            bindStyleHelp(ex, topic);
             if (struggle >= 3) { struggle = 0; offerHelp(skill); }
           }
         }
       };
-      if (q.type === 'choice' || mode === 'balloons') {
-        $$('[data-v]', ans).forEach(b => b.addEventListener('click', () => { if (mode === 'balloons') SFX.pop(); check(b.dataset.v, b); }));
-      } else bindKeypad(ans, (v, reset) => check(v, null, reset));
+      bindAnswer(ans, q, mode, check);
     }
     function lock(ans) { $$('button', ans).forEach(b => b.disabled = true); keyHandler = null; }
     function offerHelp(skill) {
@@ -707,6 +871,7 @@
       $('#combo').innerHTML = combo >= 2 ? `🔥 x${combo}` : '';
       $('#ship').style.bottom = (8 + Math.min(correct / GOAL, 1) * 74) + '%';
     }
+    on('#scratchbtn', () => MG.scratch.open(), el);
     on('#hintbtn', () => { $('#hint').classList.remove('hidden'); $('#hintbtn').classList.add('hidden'); }, el);
     function finish() {
       const t = tp(topic); t.practice++; save();
@@ -752,7 +917,7 @@
       $('#ans').innerHTML = answerArea(q, 'balloons');
       $$('#ans [data-v]').forEach(b => b.addEventListener('click', () => {
         if (left <= 0) return;
-        const ok = q.type === 'choice' ? b.dataset.v === q.answer : Number(b.dataset.v) === q.answer;
+        const ok = isRight(q, decAns(q, b.dataset.v));
         if (ok) {
           SFX.pop(); SFX.ok(); score++; combo++; record(topic, skill, true);
           b.classList.add('right', 'popped');
@@ -819,10 +984,12 @@
       <div class="test">
         <div class="hud"><span>שאלה <b id="qn">1</b> מתוך ${plan.length}</span><span id="lv"></span></div>
         <div class="timebar"><i id="pbar" style="width:0%"></i></div>
-        <div class="card qcard"><div class="q-text" id="qtext"></div></div>
+        <div class="card qcard"><div class="q-text" id="qtext"></div>
+          <button class="btn small hint-btn" id="scratchbtn">📝 דף עזר</button></div>
         <div id="ans"></div><div id="flash" class="flash"></div>
       </div>`, 'game');
     on('#back', () => { if (confirm('לצאת מהמבחן? ההתקדמות במבחן לא תישמר.')) screenTopic(topic); }, el);
+    on('#scratchbtn', () => MG.scratch.open(), el);
     function next() {
       if (i >= plan.length) return finish();
       const [skill, level] = plan[i];
@@ -834,8 +1001,9 @@
       $('#qtext').innerHTML = q.text;
       const ans = $('#ans');
       ans.innerHTML = answerArea(q, 'keypad');
+      MG.scratch.newQuestion(q.text + (q.vertical ? U.vertical(q.vertical[0], q.vertical[1]) : ''));
       const submit = (v) => {
-        const ok = q.type === 'choice' ? v === q.answer : Number(v) === q.answer;
+        const ok = isRight(q, v);
         results.push({ q, given: v, ok });
         record(topic, q.skill, ok, ok ? 1 : 2);
         $$('button', ans).forEach(b => b.disabled = true); keyHandler = null;
@@ -847,8 +1015,7 @@
         i++;
         timers.push(setTimeout(() => { f.className = 'flash'; next(); }, 900));
       };
-      if (q.type === 'choice') $$('[data-v]', ans).forEach(b => b.addEventListener('click', () => { SFX.click(); submit(b.dataset.v); }));
-      else bindKeypad(ans, v => submit(v));
+      bindAnswer(ans, q, 'keypad', v => submit(v));
     }
     function finish() {
       const n = results.filter(r => r.ok).length;
@@ -877,7 +1044,7 @@
         </div>
         ${mistakes.length ? `<div class="panel"><h3>🔍 לומדים מהטעויות</h3>
           ${mistakes.map((r, k) => `<details class="mistake"><summary><b>${k + 1}.</b> ${r.q.text}</summary>
-            <div>${g('ענית', 'ענית')}: <s>${U.esc(r.given)}</s> · התשובה הנכונה: <b>${r.q.answer}</b></div>${r.q.explain}</details>`).join('')}
+            <div>${g('ענית', 'ענית')}: <s>${fmtAns(r.q, r.given)}</s> · התשובה הנכונה: <b>${fmtAns(r.q, r.q.answer)}</b></div>${r.q.explain}</details>`).join('')}
         </div>` : ''}
         ${weakNow.length ? `<div class="panel weak"><h3>💪 ההמלצה שלי</h3>
           <p>בתרגול הבא אתן יותר שאלות על: <b>${weakNow.map(id => topic.skills[id].name).join(', ')}</b></p>
@@ -958,6 +1125,52 @@
     on('#ok', go, el);
     $('#pg').addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
   }
+  // דוח התקדמות להורה – מה הבין/ה, מה צריך חיזוק, ואיזו דרך מתאימה
+  function parentReport(p) {
+    const G = (f, m) => (p.gender === 'm' ? m : f);
+    const date = ts => new Date(ts).toLocaleDateString('he-IL');
+    const st = styleStats(p);
+    const tried = Object.keys(STYLES).filter(k => st[k]);
+    const best = bestStyle(p);
+    const styleHtml = `<div class="rep-box"><h4>🎨 איך ${U.esc(p.name)} ${G('לומדת', 'לומד')} הכי טוב</h4>
+      ${tried.length ? `${best ? `<p>✨ הדרך שהכי עובדת: <b>${STYLES[best].icon} ${STYLES[best].name}</b>. המשחק מציג ${G('לה', 'לו')} אותה ראשונה, מוסיף אותה לשיעורים ומציע אותה אחרי טעות.</p>` : '<p>עדיין לא ברור איזו דרך הכי מתאימה – צריך עוד כמה הסברים.</p>'}
+        <table class="ptable"><tr><th>דרך הסבר</th><th>"הבנתי"</th><th>"לא הבנתי"</th></tr>
+        ${tried.map(k => `<tr class="${k === best ? 'goodrow' : ''}"><td>${STYLES[k].icon} ${STYLES[k].name}</td><td>${st[k].yes}</td><td>${st[k].no}</td></tr>`).join('')}</table>`
+        : `<p class="muted">עוד אין מספיק מידע. המשחק לומד את זה כש${U.esc(p.name)} ${G('לוחצת', 'לוחץ')} "לא הבנתי" ו${G('מקבלת', 'מקבל')} הסברים בדרכים שונות, או "הסבר בשיטה שלי" אחרי טעות.</p>`}</div>`;
+    const topics = MG.topics.map(t => {
+      const d = (p.topics || {})[t.id];
+      if (!d) return `<div class="rep-topic"><h4>${t.icon} ${t.title}</h4><p class="muted">עוד לא ${G('התחילה', 'התחיל')}.</p></div>`;
+      const good = [], mid = [], weak = [], none = [];
+      Object.keys(t.skills).forEach(id => {
+        const s = d.skills[id];
+        if (!s || s.recent.length < 3) return none.push(id);
+        const acc = recentAcc(s);
+        (acc >= 0.8 ? good : acc >= 0.6 ? mid : weak).push(id);
+      });
+      const nm = ids => ids.map(id => `${t.skills[id].icon} ${t.skills[id].name}`).join(' · ');
+      const tests = d.tests || [];
+      const trend = tests.length >= 2 ? (tests[tests.length - 1].pct > tests[0].pct ? `📈 שיפור: מ-${tests[0].pct}% ל-${tests[tests.length - 1].pct}%` : tests[tests.length - 1].pct < tests[0].pct ? `📉 ירידה: מ-${tests[0].pct}% ל-${tests[tests.length - 1].pct}%` : '➡️ יציב') : '';
+      const rec = weak.length ? `כדאי לשבת יחד על <b>${t.skills[weak[0]].name}</b>. 💡 ${t.skills[weak[0]].parentTip || ''}`
+        : !d.lesson && !tests.length ? 'להתחיל מהשיעור (תחנה 1).' : !tests.length ? `${G('מוכנה', 'מוכן')} לנסות את המבחן.` : good.length === Object.keys(t.skills).length ? `🏆 ${G('שולטת', 'שולט')} בנושא! אפשר לעבור לנושא הבא.` : 'להמשיך לתרגל – הכיוון טוב.';
+      const sks = Object.keys(t.skills).map(id => {
+        const s = d.skills[id];
+        if (!s) return `<tr><td>${t.skills[id].name}</td><td colspan="3" class="muted">לא תורגל</td></tr>`;
+        const acc = recentAcc(s);
+        return `<tr class="${acc !== null && acc < 0.7 ? 'lowrow' : acc >= 0.8 ? 'goodrow' : ''}"><td>${t.skills[id].name}</td><td>${s.c} ✔ / ${s.w} ✖</td><td>${acc === null ? '-' : Math.round(acc * 100) + '%'}</td><td>${'★'.repeat(s.level)}</td></tr>`;
+      }).join('');
+      return `<div class="rep-topic"><h4>${t.icon} ${t.title}</h4>
+        <p class="small">שיעור ${d.lesson ? '✅' : '—'} · שיטה ${d.method ? '✅' : '—'} · סבבי תרגול: ${d.practice} · מבחנים: ${tests.length ? tests.map(x => `${date(x.date)} <b>${x.pct}%</b>`).join(', ') : 'עוד לא'} ${trend}</p>
+        ${good.length ? `<p class="rep-good">✅ <b>${G('הבינה', 'הבין')} טוב:</b> ${nm(good)}</p>` : ''}
+        ${mid.length ? `<p class="rep-mid">🟡 <b>בדרך:</b> ${nm(mid)}</p>` : ''}
+        ${weak.length ? `<p class="rep-weak">🔸 <b>צריך חיזוק:</b> ${nm(weak)}</p>` : ''}
+        ${none.length ? `<p class="muted small">⏳ עוד מעט תרגול ב: ${nm(none)}</p>` : ''}
+        ${d.help && d.help.length ? `<p class="small">🙋 <b>בקשות עזרה:</b> ${d.help.slice(-5).reverse().map(h => `${date(h.date)} – ${h.skill && t.skills[h.skill] ? t.skills[h.skill].name : 'הנושא כולו'} (${{ parent: 'קרא/ה להורה', explain: 'הסבר נוסף', easier: 'תרגילים קלים', no: 'המשיך/ה לבד' }[h.choice] || h.choice})`).join(' · ')}</p>` : ''}
+        <p class="rep-rec">👉 <b>המלצה:</b> ${rec}</p>
+        <details><summary class="small">פירוט מלא</summary><table class="ptable"><tr><th>מיומנות</th><th>תשובות</th><th>דיוק אחרון</th><th>רמה</th></tr>${sks}</table></details>
+      </div>`;
+    }).join('');
+    return styleHtml + topics;
+  }
   function screenParents() {
     S.current = null; save(); hideBuddy();
     const date = ts => new Date(ts).toLocaleDateString('he-IL');
@@ -967,21 +1180,7 @@
       ${S.profiles.length ? '' : '<p class="center muted">עדיין אין שחקנים.</p>'}
       ${S.profiles.map(p => `<div class="panel">
         <h3>${avatarHTML(p, 'mini')} ${U.esc(p.name)} · ⭐ ${p.stars || 0}</h3>
-        ${MG.topics.map(t => {
-          const d = (p.topics || {})[t.id];
-          if (!d) return `<p class="muted">${t.title}: עוד לא התחיל/ה</p>`;
-          const sks = Object.keys(t.skills).map(id => {
-            const s = d.skills[id];
-            if (!s) return `<tr><td>${t.skills[id].name}</td><td colspan="3" class="muted">לא תורגל</td></tr>`;
-            const acc = recentAcc(s);
-            return `<tr class="${acc !== null && acc < 0.7 ? 'lowrow' : ''}"><td>${t.skills[id].name}</td><td>${s.c} ✔ / ${s.w} ✖</td><td>${acc === null ? '-' : Math.round(acc * 100) + '%'}</td><td>${'★'.repeat(s.level)}</td></tr>`;
-          }).join('');
-          return `<h4>${t.icon} ${t.title}</h4>
-            <p>שיעור: ${d.lesson ? '✅' : '—'} · שיטה: ${d.method ? '✅' : '—'} · סבבי תרגול: ${d.practice} · שיא בלונים: ${d.speedBest || 0}</p>
-            <p>מבחנים: ${d.tests.length ? d.tests.map(x => `${date(x.date)}: <b>${x.pct}%</b>`).join(' · ') : 'עוד לא'}</p>
-            ${d.help && d.help.length ? `<p>🙋 <b>בקשות עזרה:</b> ${d.help.slice(-6).reverse().map(h => `${date(h.date)} – ${h.skill ? t.skills[h.skill].name : 'הנושא כולו'} (${{ parent: 'קרא/ה להורה', explain: 'הסבר נוסף', easier: 'תרגילים קלים', no: 'המשיך/ה לבד' }[h.choice] || h.choice})`).join(' · ')}</p>` : ''}
-            <table class="ptable"><tr><th>מיומנות</th><th>תשובות</th><th>דיוק אחרון</th><th>רמה</th></tr>${sks}</table>`;
-        }).join('')}
+        ${parentReport(p)}
         <button class="btn small danger" data-del="${p.id}">🗑️ מחיקת שחקן</button>
       </div>`).join('')}
       <div class="panel">
@@ -1026,6 +1225,7 @@
   // ---------------- אתחול ----------------
   function init() {
     $('#tb-home').addEventListener('click', () => { SFX.click(); screenHome(); });
+    $('#tb-scratch').addEventListener('click', () => { SFX.click(); MG.scratch.toggle(); });
     $('#tb-sound').addEventListener('click', () => { S.sound = !S.sound; save(); updateTopbar(); SFX.click(); });
     $('#tb-name').addEventListener('click', () => screenProfiles());
     $('#buddy .bubble').addEventListener('click', e => { e.stopPropagation(); e.currentTarget.classList.add('hide'); });
