@@ -1113,17 +1113,55 @@
   }
 
   // ---------------- אזור הורים ----------------
+  // כניסה להורים בשני שלבים: קוד מתחלף במילים באנגלית, ואז Find the rabbit
   function screenParentsGate() {
     hideBuddy();
-    const a = U.rand(12, 19), b = U.rand(6, 9);
+    const back = () => (me() ? screenHome() : screenProfiles());
+    let code = MG.gateCode();
     const el = screen(`
       <div class="crumbs"><button class="link" id="back">‹ חזרה</button> › אזור הורים</div>
-      <div class="panel center"><h3>🔒 שאלה להורים</h3><p>כמה זה ${U.m(a + ' × ' + b)}?</p>
-      <input class="input" id="pg" inputmode="numeric" autocomplete="off"><button class="btn primary" id="ok">כניסה</button></div>`);
-    on('#back', () => (me() ? screenHome() : screenProfiles()), el);
-    const go = () => { if (+$('#pg').value === a * b) screenParents(); else { SFX.bad(); $('#pg').value = ''; } };
+      <div class="panel center gate">
+        <div class="gate-steps"><span class="on">1</span><i></i><span>2</span></div>
+        <h3>🔒 כניסת הורים</h3>
+        <p>הקלידו את המספר שכתוב במילים:</p>
+        <div class="code-words" dir="ltr" id="words">${code.words}</div>
+        <input class="input code-in" id="pg" inputmode="numeric" autocomplete="off" dir="ltr" maxlength="4" placeholder="• • •">
+        <button class="btn primary" id="ok">המשך ←</button>
+        <p class="muted small" id="gmsg"></p>
+      </div>`);
+    on('#back', back, el);
+    const go = () => {
+      if ($('#pg').value.trim() === code.digits) return rabbitStep();
+      SFX.bad();
+      code = MG.gateCode();  // קוד חדש אחרי טעות
+      $('#words').textContent = code.words;
+      $('#pg').value = '';
+      $('#gmsg').textContent = 'לא נכון – הנה קוד חדש 🙂';
+    };
     on('#ok', go, el);
     $('#pg').addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+    $('#pg').focus();
+
+    function rabbitStep() {
+      SFX.ok();
+      let misses = 0;
+      const el2 = screen(`
+        <div class="crumbs"><button class="link" id="back">‹ חזרה</button> › אזור הורים</div>
+        <div class="panel center gate">
+          <div class="gate-steps"><span class="done">✔</span><i></i><span class="on">2</span></div>
+          <h3 dir="ltr">🐰 Find the rabbit</h3>
+          <p>סמנו את הארנב 👇</p>
+          <div class="rabbit-field"></div>
+          <p class="muted small" id="rmsg"></p>
+        </div>`);
+      on('#back', back, el2);
+      const start = () => MG.findRabbit(el2, () => { SFX.win(); screenParents(); }, () => {
+        SFX.bad(); misses++;
+        $('#rmsg').textContent = 'זה לא ארנב 😉';
+        if (misses >= 2) { misses = 0; $('#rmsg').textContent = 'ננסה שוב – הדמויות הוחלפו'; setTimeout(start, 600); }
+      });
+      start();
+    }
   }
   // דוח התקדמות להורה – מה הבין/ה, מה צריך חיזוק, ואיזו דרך מתאימה
   function parentReport(p) {
