@@ -58,7 +58,7 @@ button.card:hover { transform: translateY(-4px) scale(1.02); box-shadow: 0 10px 
 .shop { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
 
 .btn {
-  border: 0; border-radius: 16px; padding: 10px 20px; background: #fff; font-weight: 600;
+  border: 0; border-radius: 16px; padding: 10px 20px; background: #fff; color: var(--ink); font-weight: 600;
   box-shadow: 0 4px 0 rgba(0, 0, 0, .15); transition: transform .1s, box-shadow .1s;
 }
 .btn:active { transform: translateY(3px); box-shadow: 0 1px 0 rgba(0, 0, 0, .15); }
@@ -263,3 +263,13 @@ button.card:hover { transform: translateY(-4px) scale(1.02); box-shadow: 0 10px 
   .q-text { font-size: 1.2em; }
   .pbar.sm { width: 80px; }
 }
+
+/* ---- חלון עזרה ---- */
+.modal-bg { position: fixed; inset: 0; background: rgba(30, 27, 75, .55); z-index: 45; display: grid; place-items: center; padding: 16px; animation: fadein .25s; }
+.modal { background: #fff; border-radius: 24px; padding: 22px; max-width: 480px; width: 100%; max-height: 90vh; overflow: auto; text-align: center; box-shadow: 0 20px 50px rgba(0, 0, 0, .3); }
+.modal h2 { margin: 6px 0 14px; color: var(--pri); }
+.modal .help-opts { display: grid; gap: 10px; }
+.modal .help-opts .btn { font-size: 1.05em; padding: 14px; }
+.parent-box { text-align: right; background: #fff8e1; border: 3px dashed #f9a825; border-radius: 16px; padding: 12px 16px; margin: 12px 0; }
+.alt-count { display: inline-block; background: #f1f0ff; color: var(--pri); border-radius: 99px; padding: 2px 12px; font-size: .8em; font-weight: 600; margin-bottom: 6px; }
+.modal .btn.ghost { background: #eee; color: var(--ink); }

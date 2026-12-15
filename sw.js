@@ -1,5 +1,5 @@
 // עבודה גם בלי אינטרנט. כשמעדכנים קבצים – מעלים את מספר הגרסה
-const CACHE = 'mathgame-v1';
+const CACHE = 'mathgame-v2';
 const FILES = ['./', 'index.html', 'css/style.css', 'js/util.js', 'js/app.js', 'js/topics/pi.js', 'manifest.json', 'icons/icon.svg', 'icons/icon-192.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => {

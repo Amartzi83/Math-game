@@ -331,8 +331,7 @@
       if (id === 'test') screenTestIntro(topic);
     }, el);
     on('[data-alt]', (e, b) => {
-      const alt = topic.alternatives[topic.skills[b.dataset.alt].alt || 0];
-      showAlternative(topic, alt, () => screenTopic(topic));
+      explainFlow(topic, () => screenTopic(topic), { prefer: topic.skills[b.dataset.alt].alt || 0, skill: b.dataset.alt });
     }, el);
     on('[data-focus]', (e, b) => startRocket(topic, [b.dataset.focus]), el);
     if (weak.length) say(`${N()}, ראיתי שכדאי לחזק את <b>${topic.skills[weak[0]].name}</b>. ננסה הסבר אחר או תרגול ממוקד? 💪`, 'think');
@@ -430,31 +429,101 @@
     on('#no', () => opts.onNo(), el);
     on('#again', () => opts.onAgain(), el);
   }
-  function showAlternative(topic, alt, onDone, round) {
-    round = round || 1;
-    say(`${g('בואי', 'בוא')} ננסה בדרך אחרת: <b>${alt.title}</b>`, 'wow');
-    slideViewer(alt.slides, {
-      crumb: `${topic.title} › דרך אחרת: ${alt.title}`,
-      onBack: () => screenTopic(topic),
-      onDone: () => askUnderstood(topic, {
-        what: 'ההסבר הזה',
-        onYes: () => { say(`מעולה! ${g('ידעתי שתביני', 'ידעתי שתבין')} 🎉`, 'happy'); addStars(2); onDone(); },
-        onAgain: () => showAlternative(topic, alt, onDone, round),
-        onNo: () => {
-          if (round >= topic.alternatives.length) {
-            say(`זה בסדר, ${N()} 💛 לפעמים מבינים דווקא תוך כדי תרגול. נתרגל יחד עם רמזים, ואפשר גם לבקש עזרה מאבא או אמא.`, 'think', true);
-            return screenPracticeMenu(topic);
+  // רצף הסברים חלופיים: כל "לא הבנתי" מביא הסבר בדרך שעוד לא הוצגה.
+  // כשנגמרות הדרכים – שואלים אם צריך עזרה.
+  function explainFlow(topic, onDone, opts) {
+    opts = opts || {};
+    const t = tp(topic);
+    const all = topic.alternatives.map((_, k) => k);
+    let order;
+    if (opts.prefer !== undefined) order = [opts.prefer].concat(all.filter(k => k !== opts.prefer));
+    else {
+      // מתחילים כל פעם מדרך אחרת, כדי שלא יקבלו תמיד את אותו הסבר ראשון
+      const st = (t.altIndex || 0) % all.length;
+      order = all.slice(st).concat(all.slice(0, st));
+      t.altIndex = (st + 1) % all.length; save();
+    }
+    let pos = 0;
+    const showOne = () => {
+      const alt = topic.alternatives[order[pos]];
+      say(pos === 0 ? `${g('בואי', 'בוא')} ננסה להסביר בדרך אחרת: <b>${alt.title}</b>`
+        : `אין בעיה! הנה דרך <b>חדשה לגמרי</b>: <b>${alt.title}</b> 💡`, 'wow');
+      const slides = alt.slides.map((sl, k) => k === 0
+        ? Object.assign({}, sl, { title: `<span class="alt-count">דרך ${pos + 1} מתוך ${order.length}</span><br>${sl.title}` }) : sl);
+      slideViewer(slides, {
+        crumb: `${topic.title} › דרך אחרת: ${alt.title}`,
+        onBack: () => screenTopic(topic),
+        onDone: () => askUnderstood(topic, {
+          what: 'ההסבר הזה',
+          onYes: () => { say(`מעולה! ${g('ידעתי שתביני', 'ידעתי שתבין')} 🎉`, 'happy'); addStars(2); onDone(); },
+          onAgain: () => showOne(),
+          onNo: () => {
+            pos++;
+            if (pos < order.length) return showOne();
+            askHelp(topic, {
+              reason: 'כל ההסברים',
+              skill: opts.skill,
+              title: `${N()}, ניסינו ${order.length} דרכים שונות 💛`,
+              onExplain: null,
+              onContinue: () => screenPracticeMenu(topic)
+            });
           }
-          const t = tp(topic);
-          t.altIndex = (t.altIndex + 1) % topic.alternatives.length; save();
-          const nextAlt = topic.alternatives[t.altIndex] === alt
-            ? topic.alternatives[(t.altIndex + 1) % topic.alternatives.length]
-            : topic.alternatives[t.altIndex];
-          showAlternative(topic, nextAlt, onDone, round + 1);
-        }
-      })
-    });
+        })
+      });
+    };
+    showOne();
   }
+
+  // ---------------- "צריך/ה עזרה?" ----------------
+  function modal(html) {
+    const bg = document.createElement('div');
+    bg.className = 'modal-bg';
+    bg.innerHTML = `<div class="modal">${html}</div>`;
+    document.body.appendChild(bg);
+    return { el: bg, close: () => bg.remove() };
+  }
+  function logHelp(topic, skill, reason, choice) {
+    const t = tp(topic);
+    t.help = t.help || [];
+    t.help.push({ date: Date.now(), skill: skill || null, reason, choice });
+    t.help = t.help.slice(-30);
+    save();
+  }
+  // opts: { reason, skill, title, onExplain, onEasier, onContinue }
+  function askHelp(topic, opts) {
+    const skName = opts.skill ? topic.skills[opts.skill].name : topic.title;
+    const prevKey = keyHandler; keyHandler = null;
+    const m = modal(`
+      <div class="avatar-wrap">${avatarHTML(me(), 'big')}</div>
+      <h2>${opts.title || `${N()}, נראה ש"<b>${skName}</b>" עוד קצת מאתגר 💛`}</h2>
+      <p>זה ממש בסדר! ${g('צריכה', 'צריך')} עזרה?</p>
+      <div class="help-opts">
+        <button class="btn primary" data-c="parent">🙋 כן – לקרוא לאבא או לאמא</button>
+        ${opts.onExplain ? '<button class="btn" data-c="explain">🧑‍🏫 כן – הסבר בדרך אחרת</button>' : ''}
+        ${opts.onEasier ? '<button class="btn" data-c="easier">🐢 כן – תרגילים קלים יותר</button>' : ''}
+        <button class="btn ghost" data-c="no">💪 לא, ${g('אני רוצה', 'אני רוצה')} להמשיך לנסות</button>
+      </div>`);
+    say(`${g('את לא לבד', 'אתה לא לבד')}! ביחד נצליח 🤗`, 'think');
+    const done = (fn) => { m.close(); keyHandler = prevKey; if (fn) fn(); };
+    on('[data-c]', (e, b) => {
+      const c = b.dataset.c;
+      logHelp(topic, opts.skill, opts.reason, c);
+      if (c === 'explain') return done(opts.onExplain);
+      if (c === 'easier') { say(`נתחיל מתרגילים קלים ונעלה לאט לאט 🐢➡️🚀`, 'happy'); return done(opts.onEasier); }
+      if (c === 'no') { say(`${g('אהבתי את ההתמדה', 'אהבתי את ההתמדה')}! ${g('את', 'אתה')} ${g('גיבורה', 'גיבור')} 💪`, 'happy'); return done(opts.onContinue); }
+      // קריאה להורה
+      const tip = opts.skill && topic.skills[opts.skill].parentTip;
+      m.el.querySelector('.modal').innerHTML = `
+        <div class="big-emoji">🙋</div>
+        <h2>${g('קראי', 'קרא')} לאבא או לאמא ו${g('הראי', 'הראה')} להם את המסך</h2>
+        <div class="parent-box"><b>👨‍👩‍👧 להורה:</b> ${N()} ${g('ביקשה', 'ביקש')} עזרה ב<b>${skName}</b>.
+          ${tip ? `<br>💡 <b>איך אפשר לעזור:</b> ${tip}` : ''}
+          <br>📊 פירוט ההתקדמות נמצא ב"אזור הורים".</div>
+        <div class="help-opts"><button class="btn primary" id="hdone">✔ סיימנו, ממשיכים</button></div>`;
+      $('#hdone', m.el).addEventListener('click', () => { SFX.click(); done(opts.onContinue); });
+    }, m.el);
+  }
+
   function startLesson(topic) {
     say(`${g('מוכנה', 'מוכן')}? מתחילים את השיעור! ${g('לחצי', 'לחץ')} "הבא" כדי להתקדם 👉`, 'happy');
     slideViewer(topic.lesson, {
@@ -464,7 +533,7 @@
         what: 'השיעור',
         onYes: () => { const t = tp(topic); t.lesson = true; save(); addStars(3); confetti(); say(`יופי! קיבלת 3 ⭐. עכשיו לתחנה 2 – שיטת הפתרון!`, 'happy'); screenTopic(topic); },
         onAgain: () => startLesson(topic),
-        onNo: () => { const t = tp(topic); showAlternative(topic, topic.alternatives[t.altIndex % topic.alternatives.length], () => { t.lesson = true; save(); screenTopic(topic); }); }
+        onNo: () => explainFlow(topic, () => { const t = tp(topic); t.lesson = true; save(); screenTopic(topic); })
       })
     });
   }
@@ -477,7 +546,7 @@
         what: 'שיטת הפתרון',
         onYes: () => { const t = tp(topic); t.method = true; save(); addStars(3); confetti(); say(`${g('אלופה', 'אלוף')}! עכשיו בואו נשחק ונתרגל 🎮`, 'happy'); screenTopic(topic); },
         onAgain: () => startMethod(topic),
-        onNo: () => { const t = tp(topic); t.altIndex = (t.altIndex + 1) % topic.alternatives.length; save(); showAlternative(topic, topic.alternatives[t.altIndex], () => { t.method = true; save(); screenTopic(topic); }); }
+        onNo: () => explainFlow(topic, () => { const t = tp(topic); t.method = true; save(); screenTopic(topic); })
       })
     });
   }
@@ -550,6 +619,7 @@
   function startRocket(topic, onlySkills) {
     const GOAL = 10, MAX_Q = 20;
     let correct = 0, firstTry = 0, asked = 0, combo = 0, earned = 0, forceSkill = null;
+    let struggle = 0, lastWrongSkill = null; // כמה שאלות ברצף לא הצליחו בניסיון הראשון
     const el = screen(`
       <div class="crumbs"><button class="link" id="back">‹ יציאה</button> › 🚀 מסע הרקטה ${onlySkills && onlySkills.length === 1 ? '– ' + topic.skills[onlySkills[0]].name : onlySkills ? '– תרגול ממוקד' : ''}</div>
       <div class="game-layout">
@@ -583,7 +653,7 @@
       const check = (v, btn, reset) => {
         const ok = q.type === 'choice' ? v === q.answer : Number(v) === q.answer;
         if (ok) {
-          if (tries === 0) { firstTry++; record(topic, skill, true); combo++; } else combo = 0;
+          if (tries === 0) { firstTry++; record(topic, skill, true); combo++; struggle = 0; } else combo = 0;
           correct++;
           const gain = tries === 0 ? (combo >= 3 ? 2 : 1) : 0;
           earned += gain; addStars(gain);
@@ -601,6 +671,7 @@
           if (reset) reset();
           if (tries === 1) {
             record(topic, skill, false);
+            struggle++; lastWrongSkill = skill;
             $('#hint').classList.remove('hidden'); $('#hintbtn').classList.add('hidden');
             say(MSG.tryAgain(), 'think');
           } else {
@@ -613,6 +684,7 @@
             ex.classList.remove('hidden');
             ex.scrollIntoView({ behavior: 'smooth', block: 'center' });
             $('#gotit').addEventListener('click', () => { SFX.click(); forceSkill = skill; next(); });
+            if (struggle >= 3) { struggle = 0; offerHelp(skill); }
           }
         }
       };
@@ -621,6 +693,14 @@
       } else bindKeypad(ans, (v, reset) => check(v, null, reset));
     }
     function lock(ans) { $$('button', ans).forEach(b => b.disabled = true); keyHandler = null; }
+    function offerHelp(skill) {
+      timers.push(setTimeout(() => askHelp(topic, {
+        reason: 'תרגול', skill,
+        onExplain: () => explainFlow(topic, () => startRocket(topic, [skill]), { prefer: topic.skills[skill].alt || 0, skill }),
+        onEasier: () => { const s2 = sk(topic, skill); s2.level = 1; s2.streak = 0; save(); },
+        onContinue: null
+      }), 600));
+    }
     function updateHud() {
       $('#cnt').textContent = correct;
       $('#earned').textContent = earned;
@@ -809,8 +889,15 @@
           : pct >= 60 ? `יפה מאוד! עוד קצת תרגול על מה שסימנתי ו${g('תהיי', 'תהיה')} ${g('מקצוענית', 'מקצוען')} 💪`
             : `${g('את', 'אתה')} בדרך הנכונה, ${N()} 🌱 ${g('בואי', 'בוא')} נעבור על הטעויות ונתרגל – ככה כולם לומדים!`;
       say(msg, stars >= 2 ? 'wow' : 'think', true);
+      if (pct < 50) timers.push(setTimeout(() => askHelp(topic, {
+        reason: 'מבחן', skill: weakNow[0],
+        title: `${N()}, המבחן הזה היה מאתגר 💛`,
+        onExplain: () => explainFlow(topic, () => screenTopic(topic), { prefer: topic.skills[weakNow[0]].alt || 0, skill: weakNow[0] }),
+        onEasier: () => { weakNow.forEach(id => { sk(topic, id).level = 1; }); save(); startRocket(topic, weakNow); },
+        onContinue: null
+      }), 2200));
       on('#focus', () => startRocket(topic, weakNow), el2);
-      on('#alt', () => showAlternative(topic, topic.alternatives[topic.skills[weakNow[0]].alt || 0], () => screenTopic(topic)), el2);
+      on('#alt', () => explainFlow(topic, () => screenTopic(topic), { prefer: topic.skills[weakNow[0]].alt || 0, skill: weakNow[0] }), el2);
       on('#retry', () => screenTestIntro(topic), el2);
       on('#topic', () => screenTopic(topic), el2);
     }
@@ -892,6 +979,7 @@
           return `<h4>${t.icon} ${t.title}</h4>
             <p>שיעור: ${d.lesson ? '✅' : '—'} · שיטה: ${d.method ? '✅' : '—'} · סבבי תרגול: ${d.practice} · שיא בלונים: ${d.speedBest || 0}</p>
             <p>מבחנים: ${d.tests.length ? d.tests.map(x => `${date(x.date)}: <b>${x.pct}%</b>`).join(' · ') : 'עוד לא'}</p>
+            ${d.help && d.help.length ? `<p>🙋 <b>בקשות עזרה:</b> ${d.help.slice(-6).reverse().map(h => `${date(h.date)} – ${h.skill ? t.skills[h.skill].name : 'הנושא כולו'} (${{ parent: 'קרא/ה להורה', explain: 'הסבר נוסף', easier: 'תרגילים קלים', no: 'המשיך/ה לבד' }[h.choice] || h.choice})`).join(' · ')}</p>` : ''}
             <table class="ptable"><tr><th>מיומנות</th><th>תשובות</th><th>דיוק אחרון</th><th>רמה</th></tr>${sks}</table>`;
         }).join('')}
         <button class="btn small danger" data-del="${p.id}">🗑️ מחיקת שחקן</button>
