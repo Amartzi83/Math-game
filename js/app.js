@@ -56,7 +56,8 @@
     if (!t.skills[skill]) t.skills[skill] = { c: 0, w: 0, recent: [], level: 1, streak: 0, wrongStreak: 0 };
     return t.skills[skill];
   }
-  function record(topic, skill, ok, weight) {
+  function record(topic, skill, ok, weight, info) {
+    logAnswer(topic.id, skill, ok, info);
     const s = sk(topic, skill);
     if (ok) {
       s.c++; s.recent.push(1); s.streak++; s.wrongStreak = 0;
@@ -69,6 +70,25 @@
     s.recent = s.recent.slice(-10);
     save();
   }
+  // יומן תשובות לדוח ההורים: מתי, כמה זמן לקח, ואם נכון
+  function logAnswer(tid, skill, ok, info) {
+    const p = me(); if (!p) return;
+    p.log = p.log || [];
+    p.log.push({ t: Date.now(), tp: tid, sk: skill, ok: ok ? 1 : 0, ms: info && info.ms ? Math.round(info.ms) : 0, src: (info && info.src) || 'practice' });
+    if (p.log.length > 4000) p.log = p.log.slice(-4000);
+  }
+  function dayKey(d) { d = d || new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  // זמן פעיל באפליקציה: נספר רק כשהמסך גלוי והייתה פעילות בדקה וחצי האחרונות
+  let lastAct = Date.now();
+  ['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, () => { lastAct = Date.now(); }, true));
+  setInterval(() => {
+    const p = me();
+    if (!p || document.hidden || Date.now() - lastAct > 90000) return;
+    p.usage = p.usage || {};
+    const k = dayKey();
+    p.usage[k] = (p.usage[k] || 0) + 15;
+    save();
+  }, 15000);
   function recentAcc(s) {
     const r = s.recent.slice(-6);
     return r.length ? r.reduce((a, b) => a + b, 0) / r.length : null;
@@ -288,6 +308,7 @@
     on('#go', () => {
       const p = { id: 'p' + Date.now(), name: $('#name').value.trim(), gender, avatar, stars: 0, owned: [], equipped: {}, topics: {}, created: Date.now() };
       S.profiles.push(p); S.current = p.id; save();
+      if (S.inbox) { addAssignment(p, S.inbox); S.inbox = null; save(); }
       screenHome(true, true);
     }, el);
   }
@@ -299,8 +320,10 @@
   }
   function screenHome(greet, isNew) {
     const p = me();
+    if (greet) { p.sessions = (p.sessions || 0) + 1; p.lastSeen = Date.now(); save(); }
     const a = avatarOf(p);
     const el = screen(`
+      ${assignBanner()}
       <h2 class="title">${g('בחרי', 'בחר')} נושא ללמידה 📚</h2>
       <div class="grid topics">
         ${MG.topics.map(t => {
@@ -319,7 +342,9 @@
       </div>`);
     on('.topic[data-id]', (e, b) => screenTopic(MG.topics.find(t => t.id === b.dataset.id)), el);
     on('#shop', () => screenShop(), el);
+    on('[data-assign]', (e, b) => runAssigned(me().assign.find(a => a.id === b.dataset.assign)), el);
     on('#switch', () => screenProfiles(), el);
+    if (!isNew && (p.assign || []).some(a => a.status === 'pending')) { say(`📬 ${N()}, אבא/אמא שלחו לך מבחן! הוא מחכה למעלה 👆`, 'wow', true); return; }
     if (isNew) say(`נעים מאוד, ${N()}! אני ${a.name} ${a.e}<br>אני ${g('אלווה אותך', 'אלווה אותך')} בכל המסע. ${g('בחרי', 'בחר')} נושא ונתחיל!`, 'wow', true);
     else if (greet) say(U.pick([`איזה כיף שחזרת, ${N()}! 😃`, `היי ${N()}! מוכנים להרפתקה? 🚀`, `שלום ${N()}! היום נהיה ${g('גאונית', 'גאון')} 🧠`]), 'happy');
   }
@@ -804,6 +829,7 @@
       const q = topic.generate(skill, sk(topic, skill).level);
       asked++;
       MG._q = q;
+      const t0 = Date.now();
       let tries = 0;
       $('#qlevel').innerHTML = `${topic.skills[skill].icon} ${topic.skills[skill].name} · ${LV[q.level]}`;
       $('#qtext').innerHTML = q.text;
@@ -817,7 +843,7 @@
       const check = (v, btn, reset) => {
         const ok = isRight(q, v);
         if (ok) {
-          if (tries === 0) { firstTry++; record(topic, skill, true); combo++; struggle = 0; } else combo = 0;
+          if (tries === 0) { firstTry++; record(topic, skill, true, 1, { ms: Date.now() - t0, src: onlySkills ? 'focus' : 'practice' }); combo++; struggle = 0; } else combo = 0;
           correct++;
           const gain = tries === 0 ? (combo >= 3 ? 2 : 1) : 0;
           earned += gain; addStars(gain);
@@ -834,7 +860,7 @@
           if (btn) { btn.classList.add('wrong'); btn.disabled = true; }
           if (reset) reset();
           if (tries === 1) {
-            record(topic, skill, false);
+            record(topic, skill, false, 1, { ms: Date.now() - t0, src: onlySkills ? 'focus' : 'practice' });
             struggle++; lastWrongSkill = skill;
             $('#hint').classList.remove('hidden'); $('#hintbtn').classList.add('hidden');
             say(MSG.tryAgain(), 'think');
@@ -899,7 +925,7 @@
 
   // אתגר 60 שניות
   function startSpeed(topic) {
-    let score = 0, combo = 0, left = 60, q = null, skill = null;
+    let score = 0, combo = 0, left = 60, q = null, skill = null, qT0 = 0;
     const el = screen(`
       <div class="crumbs"><button class="link" id="back">‹ יציאה</button> › 🎈 פיצוץ בלונים</div>
       <div class="speed">
@@ -913,13 +939,14 @@
       skill = pickSkill(topic);
       q = topic.generate(skill, sk(topic, skill).level);
       MG._q = q;
+      qT0 = Date.now();
       $('#qtext').innerHTML = q.text;
       $('#ans').innerHTML = answerArea(q, 'balloons');
       $$('#ans [data-v]').forEach(b => b.addEventListener('click', () => {
         if (left <= 0) return;
         const ok = isRight(q, decAns(q, b.dataset.v));
         if (ok) {
-          SFX.pop(); SFX.ok(); score++; combo++; record(topic, skill, true);
+          SFX.pop(); SFX.ok(); score++; combo++; record(topic, skill, true, 1, { ms: Date.now() - qT0, src: 'speed' });
           b.classList.add('right', 'popped');
           $('#score').textContent = score;
           $('#combo').innerHTML = combo >= 2 ? `🔥 x${combo}` : '';
@@ -927,7 +954,7 @@
           timers.push(setTimeout(next, 350));
         } else {
           SFX.bad(); combo = 0; $('#combo').innerHTML = '';
-          record(topic, skill, false);
+          record(topic, skill, false, 1, { ms: Date.now() - qT0, src: 'speed' });
           b.classList.add('wrong'); b.disabled = true;
         }
       }));
@@ -995,6 +1022,7 @@
       const [skill, level] = plan[i];
       const q = topic.generate(skill, level);
       MG._q = q;
+      const t0 = Date.now();
       $('#qn').textContent = i + 1;
       $('#lv').textContent = LV[q.level];
       $('#pbar').style.width = (i / plan.length * 100) + '%';
@@ -1005,7 +1033,7 @@
       const submit = (v) => {
         const ok = isRight(q, v);
         results.push({ q, given: v, ok });
-        record(topic, q.skill, ok, ok ? 1 : 2);
+        record(topic, q.skill, ok, ok ? 1 : 2, { ms: Date.now() - t0, src: 'test' });
         $$('button', ans).forEach(b => b.disabled = true); keyHandler = null;
         const f = $('#flash');
         f.textContent = ok ? '✔️' : '✖️'; f.className = 'flash show ' + (ok ? 'ok' : 'no');
@@ -1164,7 +1192,7 @@
     }
   }
   // דוח התקדמות להורה – מה הבין/ה, מה צריך חיזוק, ואיזו דרך מתאימה
-  function parentReport(p) {
+  function parentDetails(p) {
     const G = (f, m) => (p.gender === 'm' ? m : f);
     const date = ts => new Date(ts).toLocaleDateString('he-IL');
     const st = styleStats(p);
@@ -1207,8 +1235,388 @@
         <details><summary class="small">פירוט מלא</summary><table class="ptable"><tr><th>מיומנות</th><th>תשובות</th><th>דיוק אחרון</th><th>רמה</th></tr>${sks}</table></details>
       </div>`;
     }).join('');
-    return styleHtml + topics;
+    return { styleHtml, topicsHtml: topics };
   }
+  // ======================================================
+  // ניתוח עבודה להורים: זמן, כמות, טעויות, ניחוש, שליטה ושיפור
+  // ======================================================
+  const accOf = arr => (arr.length ? arr.filter(e => e.ok).length / arr.length : null);
+  const pct = x => (x === null ? '—' : Math.round(x * 100) + '%');
+  function fmtDur(sec) {
+    const m = Math.round(sec / 60);
+    if (m < 1) return sec > 0 ? 'פחות מדקה' : '0 דק׳';
+    if (m < 60) return m + ' דק׳';
+    return Math.floor(m / 60) + ' ש׳ ' + (m % 60 ? (m % 60) + ' דק׳' : '');
+  }
+  const DAYS = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳'];
+  function analyze(p) {
+    const log = p.log || [];
+    const usage = p.usage || {};
+    const totalSec = Object.values(usage).reduce((a, b) => a + b, 0);
+    const week = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(); d.setDate(d.getDate() - i);
+      const k = dayKey(d);
+      week.push({ k, label: i === 0 ? 'היום' : DAYS[d.getDay()], date: d.toLocaleDateString('he-IL'), min: Math.round((usage[k] || 0) / 60) });
+    }
+    const weekSec = week.reduce((a, d) => a + (usage[d.k] || 0), 0);
+    const activeDays = new Set(Object.keys(usage).filter(k => usage[k] >= 60).concat(log.map(e => dayKey(new Date(e.t))))).size;
+    const correct = log.filter(e => e.ok).length;
+    // מנחש או עושה? (בלי משחק המהירות – שם ממהרים בכוונה)
+    const timed = log.filter(e => e.src !== 'speed' && e.ms > 0);
+    const fast = timed.filter(e => e.ms < 3000), slow = timed.filter(e => e.ms >= 3000);
+    const fa = accOf(fast), sa = accOf(slow);
+    const fastShare = timed.length ? fast.length / timed.length : 0;
+    const msSorted = timed.map(e => e.ms).sort((a, b) => a - b);
+    const median = msSorted.length ? msSorted[Math.floor(msSorted.length / 2)] / 1000 : 0;
+    const spam = log.filter(e => e.src === 'speed' && !e.ok && e.ms < 1200).length;
+    const G = (f, m) => (p.gender === 'm' ? m : f);
+    let guess;
+    if (timed.length < 10) guess = { lv: 'unknown', icon: '⏳', title: 'עוד אין מספיק נתונים', text: 'צריך לפחות 10 תשובות כדי להעריך.' };
+    else if (fastShare >= 0.35 && (fa === null || fa < 0.5)) guess = { lv: 'guess', icon: '🎲', title: `נראה ש${U.esc(p.name)} ${G('מנחשת', 'מנחש')} הרבה`, text: `${Math.round(fastShare * 100)}% מהתשובות ניתנו תוך פחות מ-3 שניות, ורק ${pct(fa)} מהן נכונות (לעומת ${pct(sa)} כש${G('חושבת', 'חושב')}). כדאי לעודד לקרוא את השאלה ולהשתמש בדף העזר.` };
+    else if (fastShare >= 0.15 && fa !== null && sa !== null && fa < sa - 0.25) guess = { lv: 'some', icon: '⚡', title: `לפעמים ${G('ממהרת', 'ממהר')}`, text: `בתשובות מהירות (פחות מ-3 שניות) הדיוק ${pct(fa)}, וכש${G('לוקחת', 'לוקח')} זמן לחשוב – ${pct(sa)}. ההבנה קיימת; כדאי להאט.` };
+    else guess = { lv: 'ok', icon: '✅', title: `${G('עובדת', 'עובד')} ברצינות`, text: `זמן ממוצע (חציוני) לתשובה: ${median.toFixed(1)} שניות. ${G('קוראת', 'קורא')} ו${G('חושבת', 'חושב')} לפני שעונה.` };
+    if (spam >= 8) guess.text += ` במשחק הבלונים היו ${spam} לחיצות שגויות מהירות מאוד (ניחוש במשחק המהירות – זה פחות מדאיג).`;
+    // לפי נושא
+    const topics = MG.topics.map(t => {
+      const es = log.filter(e => e.tp === t.id);
+      const n = es.length;
+      const recentA = accOf(es.slice(-20));
+      let state;
+      if (n < 6) state = n ? { k: 'new', label: '⏳ מעט נתונים' } : { k: 'none', label: '— לא התחיל/ה' };
+      else if (recentA >= 0.85 && n >= 15) state = { k: 'master', label: '🏆 שולט/ת' };
+      else if (recentA >= 0.7) state = { k: 'good', label: '✅ יודע/ת טוב' };
+      else state = { k: 'weak', label: '🔸 צריך חיזוק' };
+      let trend = { k: 'na', label: '' };
+      if (n >= 16) {
+        const half = Math.floor(n / 2);
+        const d = accOf(es.slice(half)) - accOf(es.slice(0, half));
+        trend = d >= 0.12 ? { k: 'up', label: `📈 שיפור (+${Math.round(d * 100)}%)` } : d <= -0.12 ? { k: 'down', label: `📉 ירידה (${Math.round(d * 100)}%)` } : { k: 'flat', label: '➡️ יציב' };
+      }
+      const sec = es.reduce((a, e) => a + Math.min(e.ms || 0, 120000), 0) / 1000;
+      return { t, n, wrong: es.filter(e => !e.ok).length, acc: accOf(es), recentA, state, trend, sec };
+    });
+    return { totalSec, weekSec, week, activeDays, answered: log.length, correct, wrong: log.length - correct, guess, median, topics };
+  }
+  function weekChart(week) {
+    const max = Math.max(1, ...week.map(d => d.min));
+    const today = week[week.length - 1];
+    const peak = week.reduce((a, b) => (b.min > a.min ? b : a));
+    return `<div class="wchart" role="img" aria-label="דקות באפליקציה ב-7 הימים האחרונים: ${week.map(d => `${d.label} ${d.min}`).join(', ')}">
+      ${week.map(d => `<div class="wcol" title="${d.date}: ${d.min} דקות">
+        <span class="wval">${(d === today || (d === peak && d.min > 0)) ? d.min : ''}</span>
+        <span class="wbar" style="height:${d.min ? Math.max(4, d.min / max * 100) : 0}%"></span>
+        <span class="wlab">${d.label}</span></div>`).join('')}
+    </div>`;
+  }
+  function kpi(icon, val, label, sub) {
+    return `<div class="kpi"><div class="kpi-i">${icon}</div><div class="kpi-v">${val}</div><div class="kpi-l">${label}</div>${sub ? `<div class="kpi-s">${sub}</div>` : ''}</div>`;
+  }
+  function parentReport(p) {
+    const A = analyze(p);
+    const G = (f, m) => (p.gender === 'm' ? m : f);
+    const fixG = s => s.replace('ת/ה', G('ה', '')).replace('שולט/ת', G('שולטת', 'שולט')).replace('יודע/ת', G('יודעת', 'יודע')).replace('התחיל/ה', G('התחילה', 'התחיל'));
+    const list = arr => arr.map(x => `${x.t.icon} ${x.t.title}`).join(' · ');
+    const master = A.topics.filter(x => x.state.k === 'master'), good = A.topics.filter(x => x.state.k === 'good');
+    const weak = A.topics.filter(x => x.state.k === 'weak'), up = A.topics.filter(x => x.trend.k === 'up'), down = A.topics.filter(x => x.trend.k === 'down');
+    const old = parentDetails(p);
+    return `
+      <div class="kpis">
+        ${kpi('⏱️', fmtDur(A.totalSec), 'זמן באפליקציה', `השבוע: ${fmtDur(A.weekSec)}`)}
+        ${kpi('📅', A.activeDays, 'ימי פעילות', p.lastSeen ? `אחרון: ${new Date(p.lastSeen).toLocaleDateString('he-IL')}` : '')}
+        ${kpi('🧮', A.answered, 'תרגילים', `${A.correct} נכונים`)}
+        ${kpi('✖️', A.wrong, 'טעויות', A.answered ? `${Math.round(A.wrong / A.answered * 100)}% מהתשובות` : '')}
+      </div>
+      <div class="rep-box guess g-${A.guess.lv}"><h4>${A.guess.icon} מנחש/ת או באמת פותר/ת? – ${A.guess.title}</h4><p>${A.guess.text}</p></div>
+      <div class="rep-box"><h4>⏱️ דקות באפליקציה – 7 הימים האחרונים</h4>${weekChart(A.week)}</div>
+      <div class="rep-box"><h4>📚 מצב לפי נושא</h4>
+        <table class="ptable"><tr><th>נושא</th><th>תרגילים</th><th>טעויות</th><th>דיוק אחרון</th><th>מצב</th><th>מגמה</th></tr>
+        ${A.topics.map(x => `<tr class="st-${x.state.k}"><td>${x.t.icon} ${x.t.title}</td><td>${x.n}</td><td>${x.wrong}</td><td>${x.n ? pct(x.recentA) : '—'}</td><td>${fixG(x.state.label)}</td><td>${x.trend.label}</td></tr>`).join('')}
+        </table>
+        ${master.length ? `<p class="rep-good">🏆 <b>${G('שולטת', 'שולט')} היטב:</b> ${list(master)}</p>` : ''}
+        ${good.length ? `<p class="rep-good">✅ <b>${G('יודעת', 'יודע')} טוב:</b> ${list(good)}</p>` : ''}
+        ${up.length ? `<p class="rep-mid">📈 <b>רואים שיפור:</b> ${list(up)}</p>` : ''}
+        ${weak.length ? `<p class="rep-weak">🔸 <b>עדיין צריך חיזוק:</b> ${list(weak)}</p>` : ''}
+        ${down.length ? `<p class="rep-weak">📉 <b>ירידה לאחרונה:</b> ${list(down)}</p>` : ''}
+        <p class="muted small">"דיוק אחרון" = 20 התשובות האחרונות בנושא. "מגמה" משווה את החצי הראשון של התשובות לחצי השני.</p>
+      </div>
+      ${old.styleHtml}
+      ${assignedSection(p)}
+      <details class="more"><summary>🔎 פירוט מלא לפי נושא ומיומנות</summary>${old.topicsHtml}</details>`;
+  }
+
+  // ======================================================
+  // מבחנים שההורה שולח
+  // ======================================================
+  const LEVELS = { 1: 'קל 🟢', 2: 'בינוני 🟡', 3: 'קשה 🔴', mix: 'מדורג – מקל לקשה 📶' };
+  const enc64 = o => btoa(unescape(encodeURIComponent(JSON.stringify(o)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const dec64 = s => JSON.parse(decodeURIComponent(escape(atob(s.replace(/-/g, '+').replace(/_/g, '/')))));
+  const baseUrl = () => location.href.split('#')[0];
+  function plainQ(q) {
+    let t = (q.text || '').replace(/<span class="fr" dir="ltr">(?:<span class="fw">(\d+)<\/span>)?<span class="fs"><span class="fn">([^<]*)<\/span><span class="fd">([^<]*)<\/span><\/span><\/span>/g,
+      (m0, w, n, d) => `${w ? w + ' ' : ''}${n}/${d}`).replace(/<br>/g, ' ').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    if (q.vertical) t += ` ${q.vertical[0]} × ${q.vertical[1]}`;
+    return t.slice(0, 180);
+  }
+  function plainAns(q, v) {
+    if (v === undefined || v === null) return '';
+    if (q.type === 'fraction') return `${v.w ? v.w + ' ' : ''}${v.n ? v.n + '/' + v.d : (v.w ? '' : '0')}`.trim();
+    return String(v);
+  }
+  function buildPlan(topicIds, level, count) {
+    const topics = topicIds.map(id => MG.topics.find(t => t.id === id)).filter(Boolean);
+    const offs = {};
+    topics.forEach(t => { offs[t.id] = U.rand(0, Object.keys(t.skills).length - 1); });
+    const items = [];
+    for (let i = 0; i < count; i++) {
+      const t = topics[i % topics.length];
+      const skills = Object.keys(t.skills);
+      const skill = skills[(offs[t.id] + Math.floor(i / topics.length)) % skills.length];
+      const lv = level === 'mix' ? (i < count / 3 ? 1 : i < (2 * count) / 3 ? 2 : 3) : +level;
+      items.push({ tid: t.id, skill, lv });
+    }
+    return level === 'mix' ? items : U.shuffle(items);
+  }
+  function newAssignment(spec) {
+    return Object.assign({ status: 'pending', created: Date.now() }, spec);
+  }
+  function addAssignment(p, spec) {
+    p.assign = p.assign || [];
+    if (p.assign.some(a => a.id === spec.id)) return false;
+    p.assign.push(newAssignment(spec));
+    save();
+    return true;
+  }
+  function assignTitle(spec) {
+    return spec.title || `מבחן: ${spec.topics.map(id => (MG.topics.find(t => t.id === id) || {}).title).join(', ')}`;
+  }
+  // באנר בבית: מבחן שמחכה לילד/ה
+  function assignBanner() {
+    const p = me();
+    const pend = (p.assign || []).filter(a => a.status === 'pending');
+    if (!pend.length) return '';
+    return pend.map(a => `<div class="card assign-banner">
+      <div class="ab-icon">📬</div>
+      <div class="ab-text"><b>${g('יש לך', 'יש לך')} מבחן מאבא/אמא!</b><br>${U.esc(assignTitle(a))} · ${a.count} שאלות · ${LEVELS[a.level]}</div>
+      <button class="btn primary" data-assign="${a.id}">להתחיל ✏️</button></div>`).join('');
+  }
+  function runAssigned(a) {
+    const items = buildPlan(a.topics, a.level, a.count);
+    const results = [];
+    let i = 0;
+    const started = Date.now();
+    const LV = ['', 'קל 🟢', 'בינוני 🟡', 'קשה 🔴'];
+    const el = screen(`
+      <div class="crumbs"><button class="link" id="back">‹ יציאה</button> › 📬 ${U.esc(assignTitle(a))}</div>
+      <div class="test">
+        <div class="hud"><span>שאלה <b id="qn">1</b> מתוך ${items.length}</span><span id="lv"></span></div>
+        <div class="timebar"><i id="pbar" style="width:0%"></i></div>
+        <div class="card qcard"><div class="q-level" id="qtopic"></div><div class="q-text" id="qtext"></div>
+          <button class="btn small hint-btn" id="scratchbtn">📝 דף עזר</button></div>
+        <div id="ans"></div><div id="flash" class="flash"></div>
+      </div>`, 'game');
+    on('#back', () => { if (confirm('לצאת? המבחן יחכה לך כאן ותוכל/י להתחיל מחדש.')) screenHome(); }, el);
+    on('#scratchbtn', () => MG.scratch.open(), el);
+    say(`מבחן מאבא/אמא! ${g('קראי', 'קרא')} כל שאלה בעיון. אני ${g('מאמין', 'מאמין')} בך 💪`, 'happy');
+    function next() {
+      if (i >= items.length) return finish();
+      const it = items[i];
+      const topic = MG.topics.find(t => t.id === it.tid);
+      const q = topic.generate(it.skill, it.lv);
+      MG._q = q;
+      const t0 = Date.now();
+      $('#qn').textContent = i + 1;
+      $('#lv').textContent = LV[q.level];
+      $('#qtopic').textContent = `${topic.icon} ${topic.title}`;
+      $('#pbar').style.width = (i / items.length * 100) + '%';
+      $('#qtext').innerHTML = q.text;
+      const ans = $('#ans');
+      ans.innerHTML = answerArea(q, 'keypad');
+      MG.scratch.newQuestion(q.text + (q.vertical ? U.vertical(q.vertical[0], q.vertical[1]) : ''));
+      bindAnswer(ans, q, 'keypad', v => {
+        const ok = isRight(q, v), ms = Date.now() - t0;
+        results.push({ topic, q, given: v, ok, ms });
+        record(topic, q.skill, ok, ok ? 1 : 2, { ms, src: 'assigned' });
+        $$('button', ans).forEach(b => (b.disabled = true)); keyHandler = null;
+        const f = $('#flash');
+        f.textContent = ok ? '✔️' : '✖️'; f.className = 'flash show ' + (ok ? 'ok' : 'no');
+        ok ? SFX.ok() : SFX.bad();
+        i++;
+        timers.push(setTimeout(() => { f.className = 'flash'; next(); }, 900));
+      });
+    }
+    function finish() {
+      const n = results.filter(r => r.ok).length;
+      const byTopic = {}, bySkill = {};
+      results.forEach(r => {
+        const bt = byTopic[r.topic.id] = byTopic[r.topic.id] || [0, 0]; bt[1]++; if (r.ok) bt[0]++;
+        const key = r.topic.id + '.' + r.q.skill;
+        const bs = bySkill[key] = bySkill[key] || [0, 0]; bs[1]++; if (r.ok) bs[0]++;
+      });
+      const fast = results.filter(r => r.ms < 3000);
+      const res = {
+        rid: 'r' + Date.now(), aid: a.id, title: assignTitle(a), name: me().name, gender: me().gender, level: a.level,
+        date: Date.now(), n, total: results.length, pct: Math.round(n / results.length * 100),
+        dur: Math.round((Date.now() - started) / 1000), fast: fast.length, fastOk: fast.filter(r => r.ok).length,
+        byTopic, bySkill,
+        mistakes: results.filter(r => !r.ok).map(r => ({ tid: r.topic.id, sk: r.q.skill, q: plainQ(r.q), given: plainAns(r.q, r.given), ans: plainAns(r.q, r.q.answer) }))
+      };
+      a.status = 'done'; a.result = res; save();
+      const gain = n * 2 + (res.pct === 100 ? 10 : 0);
+      addStars(gain);
+      if (res.pct >= 70) { SFX.win(); confetti(); }
+      const stars = res.pct >= 90 ? 3 : res.pct >= 70 ? 2 : res.pct >= 50 ? 1 : 0;
+      const el2 = screen(`
+        <div class="center result">
+          <div class="stars3">${[1, 2, 3].map(k => `<span class="${k <= stars ? 'on' : ''}">★</span>`).join('')}</div>
+          <h2>${res.pct}% – ${n} מתוך ${res.total}</h2><p class="big">⭐ +${gain}</p>
+        </div>
+        <div class="panel">${resultDetails(res, results)}</div>
+        <div class="panel center">
+          <p>המבחן נשמר, ואבא/אמא יכולים לראות אותו באזור ההורים.<br>אם הם במכשיר אחר – ${g('שלחי', 'שלח')} להם את התוצאה:</p>
+          <div class="row center"><button class="btn primary" id="send">📤 שליחת התוצאה לאבא/אמא</button><button class="btn ghost" id="home">🏠 הביתה</button></div>
+        </div>`);
+      say(res.pct >= 80 ? `${N()}, ${g('את', 'אתה')} ${g('אלופה', 'אלוף')}! אבא/אמא יהיו גאים 🏆` : `כל הכבוד על המאמץ, ${N()}! נעבור על הטעויות ונשתפר 💪`, 'wow', true);
+      on('#home', () => screenHome(), el2);
+      on('#send', () => shareLink(`${baseUrl()}#result=${enc64(res)}`, `התוצאה של ${me().name} במבחן: ${res.pct}%`), el2);
+    }
+    next();
+  }
+  async function shareLink(url, text) {
+    try {
+      if (navigator.share) await navigator.share({ title: 'הרפתקאות החשבון', text, url });
+      else if (navigator.clipboard) { await navigator.clipboard.writeText(url); alert('הקישור הועתק ✔ – הדביקו אותו בהודעה'); }
+      else prompt('העתיקו את הקישור:', url);
+    } catch (e) { /* בוטל */ }
+  }
+  // פירוט תוצאה (לילד/ה ולהורה). results – רק במכשיר שבו נפתר, להסברים מלאים
+  function resultDetails(res, results) {
+    const G = (f, m) => (res.gender === 'm' ? m : f);
+    const topicRows = Object.keys(res.byTopic).map(id => {
+      const t = MG.topics.find(x => x.id === id); const [ok, n] = res.byTopic[id];
+      return `<div class="skill-row"><span>${t ? t.icon + ' ' + t.title : id}</span><span>${ok === n ? '✅' : ok / n >= 0.5 ? '🟡' : '🔸'} ${ok}/${n}</span></div>`;
+    }).join('');
+    const weakSk = Object.keys(res.bySkill).filter(k => res.bySkill[k][0] < res.bySkill[k][1]).map(k => {
+      const [tid, sid] = k.split('.'); const t = MG.topics.find(x => x.id === tid);
+      return t && t.skills[sid] ? `${t.skills[sid].icon} ${t.skills[sid].name}` : sid;
+    });
+    const guessLine = res.fast >= Math.max(3, res.total * 0.35) && res.fastOk / res.fast < 0.5
+      ? `🎲 ${res.fast} תשובות ניתנו תוך פחות מ-3 שניות, ורק ${res.fastOk} מהן נכונות – נראה שהיו ניחושים.`
+      : `✅ ענה/תה בקצב סביר – לא נראה ניחוש.`.replace('ענה/תה', G('ענתה', 'ענה'));
+    return `<h3>📊 לפי נושא</h3>${topicRows}
+      <p class="small">⏱️ זמן: ${fmtDur(res.dur)} · רמה: ${LEVELS[res.level] || ''} · ${guessLine}</p>
+      ${weakSk.length ? `<p class="rep-weak">🔸 <b>לחזק:</b> ${weakSk.join(' · ')}</p>` : '<p class="rep-good">🏆 <b>אין טעויות – מצוין!</b></p>'}
+      ${res.mistakes.length ? `<h3>🔍 הטעויות</h3>${res.mistakes.map((mk, k) => {
+        const full = results && results.filter(r => !r.ok)[k];
+        return `<details class="mistake"><summary><b>${k + 1}.</b> ${U.esc(mk.q)}</summary>
+          <div>ענה/תה: <s dir="ltr">${U.esc(mk.given)}</s> · התשובה הנכונה: <b dir="ltr">${U.esc(mk.ans)}</b></div>${full ? full.q.explain : ''}</details>`.replace('ענה/תה', G('ענתה', 'ענה'));
+      }).join('')}` : ''}`;
+  }
+  function assignedSection(p) {
+    const list = (p.assign || []).slice().reverse();
+    if (!list.length) return '';
+    return `<div class="rep-box"><h4>📬 מבחנים ששלחתם</h4>${list.map(a => `
+      <details class="mistake"><summary>${a.status === 'done' ? `✅ <b>${a.result.pct}%</b>` : '⏳ מחכה'} · ${U.esc(assignTitle(a))} · ${a.count} שאלות · ${LEVELS[a.level]} · ${new Date(a.created).toLocaleDateString('he-IL')}</summary>
+        ${a.status === 'done' ? resultDetails(a.result) : `<p class="muted">עוד לא נפתר.</p><button class="btn small danger" data-unassign="${p.id}|${a.id}">ביטול המבחן</button>`}
+      </details>`).join('')}</div>`;
+  }
+  function receivedSection() {
+    const list = (S.received || []).slice().reverse();
+    if (!list.length) return '';
+    return `<div class="panel"><h3>📥 תוצאות שהתקבלו בקישור</h3>${list.map(r => `
+      <details class="mistake"><summary><b>${U.esc(r.name)}</b> · ${r.pct}% (${r.n}/${r.total}) · ${U.esc(r.title)} · ${new Date(r.date).toLocaleDateString('he-IL')}</summary>${resultDetails(r)}</details>`).join('')}</div>`;
+  }
+  function builderSection() {
+    return `<div class="panel builder"><h3>📝 שליחת מבחן לילדים</h3>
+      <label class="lbl">נושאים (אפשר כמה):</label>
+      <div class="chips" id="b-topics">${MG.topics.map(t => `<button class="chip" data-t="${t.id}">${t.icon} ${t.title}</button>`).join('')}</div>
+      <label class="lbl">רמה:</label>
+      <div class="chips" id="b-level">${Object.keys(LEVELS).map(k => `<button class="chip ${k === 'mix' ? 'on' : ''}" data-l="${k}">${LEVELS[k]}</button>`).join('')}</div>
+      <label class="lbl">מספר שאלות:</label>
+      <div class="chips" id="b-count">${[6, 10, 15, 20].map(c => `<button class="chip ${c === 10 ? 'on' : ''}" data-c="${c}">${c}</button>`).join('')}</div>
+      <label class="lbl">שם המבחן (לא חובה):</label>
+      <input class="input" id="b-title" maxlength="40" placeholder="למשל: חזרה לקראת המבחן בכיתה">
+      ${S.profiles.length ? `<label class="lbl">למי?</label>
+      <div class="chips" id="b-kids">${S.profiles.map(p => `<button class="chip" data-k="${p.id}">${avatarHTML(p, 'mini')} ${U.esc(p.name)}</button>`).join('')}</div>` : ''}
+      <div class="row">
+        ${S.profiles.length ? '<button class="btn primary" id="b-here">✔ הוספה לילדים במכשיר הזה</button>' : ''}
+        <button class="btn" id="b-link">🔗 שליחה בקישור (למכשיר אחר)</button>
+      </div>
+      <p class="muted small">בקישור: הילד/ה פותח/ת אותו במכשיר שלו/ה, המבחן מופיע במסך הבית, ובסיום אפשר לשלוח לכם את התוצאה בחזרה בקישור.</p>
+    </div>`;
+  }
+  function bindBuilder(el) {
+    const st = { topics: [], level: 'mix', count: 10, kids: [] };
+    $$('#b-topics .chip', el).forEach(b => b.addEventListener('click', () => {
+      const id = b.dataset.t; b.classList.toggle('on');
+      st.topics = b.classList.contains('on') ? st.topics.concat(id) : st.topics.filter(x => x !== id);
+    }));
+    $$('#b-kids .chip', el).forEach(b => b.addEventListener('click', () => {
+      const id = b.dataset.k; b.classList.toggle('on');
+      st.kids = b.classList.contains('on') ? st.kids.concat(id) : st.kids.filter(x => x !== id);
+    }));
+    const single = (sel, key, attr, conv) => $$(sel + ' .chip', el).forEach(b => b.addEventListener('click', () => {
+      $$(sel + ' .chip', el).forEach(x => x.classList.toggle('on', x === b)); st[key] = conv(b.dataset[attr]);
+    }));
+    single('#b-level', 'level', 'l', x => x);
+    single('#b-count', 'count', 'c', Number);
+    const spec = () => {
+      if (!st.topics.length) { alert('בחרו לפחות נושא אחד'); return null; }
+      return { id: 'a' + Date.now() + U.rand(100, 999), topics: st.topics.slice(), level: st.level, count: st.count, title: $('#b-title', el).value.trim() };
+    };
+    on('#b-here', () => {
+      const sp = spec(); if (!sp) return;
+      if (!st.kids.length) return alert('בחרו למי לשלוח');
+      st.kids.forEach(id => addAssignment(S.profiles.find(p => p.id === id), Object.assign({}, sp)));
+      alert('המבחן נוסף ✔ – הוא יופיע במסך הבית של הילד/ה');
+      screenParents();
+    }, el);
+    on('#b-link', () => {
+      const sp = spec(); if (!sp) return;
+      if (st.kids.length === 1) sp.to = S.profiles.find(p => p.id === st.kids[0]).name;
+      shareLink(`${baseUrl()}#assign=${enc64(sp)}`, `📬 מבחן חשבון בשבילך: ${assignTitle(sp)}`);
+    }, el);
+    on('[data-unassign]', (e, b) => {
+      const [pid, aid] = b.dataset.unassign.split('|');
+      const p = S.profiles.find(x => x.id === pid);
+      p.assign = (p.assign || []).filter(a => a.id !== aid); save(); screenParents();
+    }, el);
+  }
+  // קישורים נכנסים: #assign=... (מבחן לילד/ה) או #result=... (תוצאה להורה)
+  function handleIncoming() {
+    const h = location.hash;
+    if (!h.startsWith('#assign=') && !h.startsWith('#result=')) return false;
+    let data;
+    try { data = dec64(h.slice(8)); } catch (e) { data = null; }
+    history.replaceState(null, '', baseUrl());
+    if (!data) { alert('הקישור לא תקין 🙁'); return false; }
+    if (h.startsWith('#result=')) {
+      S.received = S.received || [];
+      if (!S.received.some(r => r.rid === data.rid)) S.received.push(data);
+      save();
+      alert(`📥 התקבלה התוצאה של ${data.name}: ${data.pct}%\nהיא נמצאת באזור ההורים.`);
+      screenParentsGate();
+      return true;
+    }
+    S.inbox = data; save();
+    return deliverInbox();
+  }
+  function deliverInbox() {
+    const sp = S.inbox;
+    if (!sp) return false;
+    const target = sp.to && S.profiles.find(p => p.name === sp.to);
+    if (target) { addAssignment(target, sp); S.inbox = null; S.current = target.id; save(); screenHome(); return true; }
+    if (!S.profiles.length) return false; // יוצרים פרופיל קודם, ואז נמסור
+    if (S.profiles.length === 1) { addAssignment(S.profiles[0], sp); S.inbox = null; S.current = S.profiles[0].id; save(); screenHome(); return true; }
+    hideBuddy();
+    const el = screen(`<div class="hero"><div class="logo">📬</div><h1>התקבל מבחן!</h1><p>${U.esc(assignTitle(sp))} · ${sp.count} שאלות</p><p>למי המבחן?</p></div>
+      <div class="grid profiles">${S.profiles.map(p => `<button class="card profile" data-id="${p.id}">${avatarHTML(p, 'big')}<div class="pname">${U.esc(p.name)}</div></button>`).join('')}</div>`);
+    on('.profile[data-id]', (e, b) => {
+      addAssignment(S.profiles.find(p => p.id === b.dataset.id), sp); S.inbox = null; S.current = b.dataset.id; save(); screenHome();
+    }, el);
+    return true;
+  }
+
   function screenParents() {
     S.current = null; save(); hideBuddy();
     const date = ts => new Date(ts).toLocaleDateString('he-IL');
@@ -1221,6 +1629,8 @@
         ${parentReport(p)}
         <button class="btn small danger" data-del="${p.id}">🗑️ מחיקת שחקן</button>
       </div>`).join('')}
+      ${builderSection()}
+      ${receivedSection()}
       <div class="panel">
         <h3>📲 העברת התקדמות למכשיר אחר</h3>
         <p class="muted small">ההתקדמות נשמרת בדפדפן של המכשיר. כדי לעבור למכשיר אחר: צרו קוד, פתחו את המשחק במכשיר השני, היכנסו לאזור ההורים והדביקו.</p>
@@ -1233,6 +1643,7 @@
         <div class="row"><button class="btn primary" id="share">🔗 שיתוף קישור</button></div>
       </div>`);
     on('#back', () => screenProfiles(), el);
+    bindBuilder(el);
     on('[data-del]', (e, b) => {
       const p = S.profiles.find(x => x.id === b.dataset.del);
       if (confirm(`למחוק את ${p.name} וכל ההתקדמות?`)) { S.profiles = S.profiles.filter(x => x !== p); save(); screenParents(); }
@@ -1271,7 +1682,9 @@
       if (!me()) return;
       say(U.pick([`${N()}, ${g('את', 'אתה')} ${g('מדהימה', 'מדהים')}! 💛`, 'טיפ: תמיד בודקים אם התשובה הגיונית ✅', 'זוכרים? פי = פעמים ✖️', 'אפשר ללחוץ עליי מתי שרוצים 😄', 'כל תרגול נותן כוכבים לחנות ⭐']), 'happy');
     });
-    if (S.current && me()) screenHome(true); else screenProfiles();
+    if (handleIncoming()) { /* טופל */ }
+    else if (S.current && me()) screenHome(true); else screenProfiles();
+    window.addEventListener('hashchange', handleIncoming);
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
       navigator.serviceWorker.register('sw.js').catch(() => { });
     }

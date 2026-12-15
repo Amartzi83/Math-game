@@ -373,3 +373,31 @@ body.scratch-open .buddy { display: none; }
 .critter .mark { animation: draw .6s ease forwards; }
 @keyframes draw { to { stroke-dashoffset: 0; } }
 .critter.found svg { animation: jump .6s ease; }
+
+/* ---- דוח הורים: מדדים, גרף שבועי ---- */
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 10px 0; }
+.kpi { background: #f8f7ff; border-radius: 14px; padding: 10px; text-align: center; }
+.kpi-i { font-size: 1.4em; }
+.kpi-v { font-size: 1.6em; font-weight: 800; color: var(--ink); line-height: 1.2; }
+.kpi-l { font-weight: 600; font-size: .9em; }
+.kpi-s { color: var(--muted); font-size: .75em; }
+.rep-box.guess.g-ok { background: #e8fff7; }
+.rep-box.guess.g-some { background: #fffbe6; }
+.rep-box.guess.g-guess { background: #fff1ec; }
+.rep-box p { margin: 4px 0; }
+.wchart { display: flex; align-items: flex-end; gap: 6px; height: 130px; padding: 0 4px; border-bottom: 1px solid #b2bec3; direction: rtl; }
+.wcol { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; position: relative; cursor: default; }
+.wbar { width: 70%; max-width: 34px; background: var(--pri); border-radius: 4px 4px 0 0; min-height: 0; transition: opacity .15s; }
+.wcol:hover .wbar { opacity: .8; }
+.wval { font-size: .75em; font-weight: 700; color: var(--ink); min-height: 1.2em; }
+.wlab { position: absolute; bottom: -1.5em; font-size: .75em; color: var(--muted); }
+.rep-box:has(.wchart) { padding-bottom: 28px; }
+.ptable .st-master td, .ptable .st-good td { background: #f1fff9; }
+.ptable .st-weak td { background: #fff4ef; }
+details.more { margin-top: 10px; }
+details.more > summary { cursor: pointer; font-weight: 600; color: var(--pri); }
+.chip.on { background: var(--pri); color: #fff; border-color: var(--pri); }
+.builder .chips { margin-bottom: 4px; }
+.assign-banner { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; border: 3px solid #ffd23f; animation: bob 2.6s ease-in-out infinite; text-align: right; }
+.ab-icon { font-size: 2.4em; }
+.ab-text { flex: 1; }
