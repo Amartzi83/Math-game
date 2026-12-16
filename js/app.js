@@ -75,6 +75,7 @@
     const p = me(); if (!p) return;
     p.log = p.log || [];
     p.log.push({ t: Date.now(), tp: tid, sk: skill, ok: ok ? 1 : 0, ms: info && info.ms ? Math.round(info.ms) : 0, src: (info && info.src) || 'practice' });
+    if (MG.calc && MG.calc.takeUsed()) p.log[p.log.length - 1].calc = 1;
     if (p.log.length > 4000) p.log = p.log.slice(-4000);
   }
   function dayKey(d) { d = d || new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
@@ -101,7 +102,9 @@
   }
   // בחירת מיומנות משוקללת – מיומנויות חלשות מופיעות יותר
   function pickSkill(topic, only) {
-    const ids = only && only.length ? only : Object.keys(topic.skills);
+    let ids = only && only.length ? only : Object.keys(topic.skills);
+    const al = ids.filter(id => skillAllowed(topic, id));
+    if (al.length) ids = al;
     const weights = ids.map(id => {
       const s = tp(topic).skills[id];
       if (!s || !s.recent.length) return 2;
@@ -112,6 +115,43 @@
     for (let i = 0; i < ids.length; i++) { r -= weights[i]; if (r <= 0) return ids[i]; }
     return ids[0];
   }
+  // ---------------- תרגילים עד 100 ----------------
+  // ההורה יכול לכבות באזור ההורים. במבנה עשרוני לא מגבילים (שם 1000 הוא מקום של ספרה, לא חישוב).
+  function capOn() { return S.cap100 !== false; }
+  function qMax(q) {
+    const txt = String(q.text || '').replace(/<[^>]+>/g, ' ');
+    const nums = (txt.match(/\d+(\.\d+)?/g) || []).map(Number);
+    if (typeof q.answer === 'number') nums.push(q.answer);
+    if (q.vertical) nums.push(q.vertical[0] * q.vertical[1]);
+    return nums.length ? Math.max.apply(null, nums) : 0;
+  }
+  const capExempt = topic => topic.id === 'decimals';
+  const blockedCache = {};
+  // מיומנות שאי אפשר לתרגל בה בלי לעבור את 100 (למשל דו-ספרתי × דו-ספרתי)
+  function skillAllowed(topic, skill) {
+    if (!capOn() || capExempt(topic)) return true;
+    const k = topic.id + '|' + skill;
+    if (!(k in blockedCache)) {
+      let ok = false;
+      for (let i = 0; i < 60 && !ok; i++) ok = qMax(topic.generate(skill, 1)) <= 100;
+      blockedCache[k] = !ok;
+    }
+    return !blockedCache[k];
+  }
+  function gen(topic, skill, level) {
+    if (!capOn() || capExempt(topic)) return topic.generate(skill, level);
+    if (!skillAllowed(topic, skill)) {
+      const al = Object.keys(topic.skills).filter(id => skillAllowed(topic, id));
+      if (al.length) skill = U.pick(al);
+    }
+    for (let lv = level; lv >= 1; lv--) {
+      for (let k = 0; k < 50; k++) { const q = topic.generate(skill, lv); if (qMax(q) <= 100) return q; }
+    }
+    return topic.generate(skill, 1);
+  }
+  function newQ(html) { MG.scratch.newQuestion(html); if (MG.calc) MG.calc.newQuestion(); }
+  MG._gen = gen; MG._skillAllowed = skillAllowed;
+
   function addStars(n) { const p = me(); p.stars = (p.stars || 0) + n; save(); updateTopbar(); }
 
   // ---------------- סגנון למידה: איזו דרך הסבר עובדת לכל ילד/ה ----------------
@@ -246,6 +286,7 @@
   function screen(html, cls) {
     clearTimers(); keyHandler = null;
     if (MG.scratch) MG.scratch.close();
+    if (MG.calc) { MG.calc.lock(false); MG.calc.close(); }
     const el = $('#screen');
     el.className = 'screen ' + (cls || '');
     el.innerHTML = html;
@@ -675,7 +716,7 @@
           <div class="muted">על מה שכדאי לחזק: ${weak.map(id => topic.skills[id].name).join(', ')}</div></button>` : ''}
       </div>
       <div class="panel"><h3>או ${g('בחרי', 'בחר')} מיומנות לתרגול:</h3>
-        <div class="chips">${Object.keys(topic.skills).map(id => `<button class="chip" data-skill="${id}">${topic.skills[id].icon} ${topic.skills[id].name}</button>`).join('')}</div>
+        <div class="chips">${Object.keys(topic.skills).filter(id => skillAllowed(topic, id)).map(id => `<button class="chip" data-skill="${id}">${topic.skills[id].icon} ${topic.skills[id].name}</button>`).join('')}</div>
       </div>`);
     on('#back', () => screenTopic(topic), el);
     on('#rocket', () => startRocket(topic), el);
@@ -803,8 +844,48 @@
     } else bindKeypad(root, q, (v, reset) => onAnswer(v, null, reset));
   }
 
+  // אחרי תרגול: "איך היה?" – ומתאימים את הסבב הבא. עולים ברמה לאט, צעד אחד בכל פעם.
+  function applyFeel(topic, f, usedSkills, pct, onlySkills) {
+    const t = tp(topic);
+    t.feel = (t.feel || []).concat({ t: Date.now(), f, pct }).slice(-30);
+    const lv = id => sk(topic, id);
+    const acc = id => { const a = recentAcc(lv(id)); return a === null ? 1 : a; };
+    let msg, only = onlySkills, intro;
+    if (f === 1) {
+      if (pct < 50) {
+        msg = `${g('שמחה', 'שמח')} שהרגיש קל! 🙂 היו עוד כמה טעויות, אז נשאר באותה רמה עוד סבב – ואם ילך טוב, נעלה.`;
+        intro = 'אותה רמה – הפעם נקרא כל שאלה לאט ✅';
+      } else {
+        // עולים מדרגה אחת – בכל המיומנויות שתורגלו והצליחו
+        let up = 0;
+        usedSkills.forEach(id => { const s = lv(id); if (s.level < 3 && acc(id) >= 0.6) { s.level++; s.streak = 0; up++; } });
+        msg = up ? `מעולה! 🚀 הסבב הבא יהיה קצת יותר מאתגר.` : `וואו, ${g('את', 'אתה')} כבר ברמה הכי גבוהה! 🏆 ממשיכים לאתגר.`;
+        intro = up ? `עלינו רמה! 📈 קצת יותר מאתגר – ${g('את', 'אתה')} ${g('יכולה', 'יכול')}!` : null;
+      }
+    } else if (f === 2) {
+      // בינוני: אם הלך טוב – מעלים רק מיומנות אחת (הכי חזקה). לאט לאט.
+      const cand = usedSkills.filter(id => lv(id).level < 3 && acc(id) >= 0.8).sort((a, b) => acc(b) - acc(a) || lv(a).level - lv(b).level);
+      if (pct >= 70 && cand.length) {
+        lv(cand[0]).level++; lv(cand[0]).streak = 0;
+        msg = `יופי! 👍 נשאר כמעט באותה רמה, ורק ב${topic.skills[cand[0]].name} נעלה קצת.`;
+      } else msg = 'יופי! 👍 נמשיך באותה רמה, ונעלה לאט לאט כשיהיה קל יותר.';
+      intro = 'סבב נוסף – באותו קצב 👍';
+    } else {
+      // קשה: יורדים מדרגה במה שהיה קשה, ומתרגלים בדיוק את זה
+      const hard = usedSkills.filter(id => acc(id) < 0.8);
+      const down = hard.length ? hard : usedSkills;
+      down.forEach(id => { const s = lv(id); if (s.level > 1) s.level--; s.streak = 0; s.wrongStreak = 0; });
+      if (hard.length) only = hard;
+      msg = `תודה שסיפרת לי 💛 הסבב הבא יהיה קצת יותר קל${hard.length ? ', ונתרגל בדיוק את מה שהיה קשה' : ''}. לאט לאט זה יהיה קל!`;
+      intro = 'סבב קצת יותר קל – צעד אחרי צעד 🐢💪';
+    }
+    save();
+    return { msg, only, intro };
+  }
+
   // מסע הרקטה
-  function startRocket(topic, onlySkills) {
+  function startRocket(topic, onlySkills, intro) {
+    const used = new Set();
     const GOAL = 10, MAX_Q = 20;
     let correct = 0, firstTry = 0, asked = 0, combo = 0, earned = 0, forceSkill = null;
     let struggle = 0, lastWrongSkill = null; // כמה שאלות ברצף לא הצליחו בניסיון הראשון
@@ -815,7 +896,7 @@
         <div class="game-main">
           <div class="hud"><span id="combo"></span><span>⭐ +<b id="earned">0</b></span><span><b id="cnt">0</b>/${GOAL}</span></div>
           <div class="card qcard"><div class="q-level" id="qlevel"></div><div class="q-text" id="qtext"></div>
-            <button class="btn small hint-btn" id="hintbtn">💡 רמז</button> <button class="btn small hint-btn" id="scratchbtn">📝 דף עזר</button><div class="hint hidden" id="hint"></div></div>
+            <button class="btn small hint-btn" id="hintbtn">💡 רמז</button> <button class="btn small hint-btn" id="scratchbtn">📝 דף עזר</button> <button class="btn small hint-btn calc-btn" id="calcbtn">🧮 מחשבון</button><div class="hint hidden" id="hint"></div></div>
           <div id="ans"></div>
           <div id="explain" class="card explain hidden"></div>
         </div>
@@ -824,9 +905,10 @@
     const LV = ['', 'קל', 'בינוני', 'קשה'];
     function next() {
       if (correct >= GOAL || asked >= MAX_Q) return finish();
-      const skill = forceSkill || pickSkill(topic, onlySkills);
+      let skill = forceSkill || pickSkill(topic, onlySkills);
       forceSkill = null;
-      const q = topic.generate(skill, sk(topic, skill).level);
+      const q = gen(topic, skill, sk(topic, skill).level);
+      skill = q.skill; used.add(skill);
       asked++;
       MG._q = q;
       const t0 = Date.now();
@@ -837,7 +919,7 @@
       $('#hintbtn').classList.remove('hidden');
       $('#explain').classList.add('hidden'); $('#explain').innerHTML = '';
       const mode = Math.random() < (q.vertical ? 0.3 : 0.5) ? 'balloons' : 'keypad';
-      MG.scratch.newQuestion(q.text + (q.vertical ? U.vertical(q.vertical[0], q.vertical[1]) : ''));
+      newQ(q.text + (q.vertical ? U.vertical(q.vertical[0], q.vertical[1]) : ''));
       const ans = $('#ans');
       ans.innerHTML = answerArea(q, mode);
       const check = (v, btn, reset) => {
@@ -898,6 +980,7 @@
       $('#ship').style.bottom = (8 + Math.min(correct / GOAL, 1) * 74) + '%';
     }
     on('#scratchbtn', () => MG.scratch.open(), el);
+    on('#calcbtn', () => MG.calc.toggle(), el);
     on('#hintbtn', () => { $('#hint').classList.remove('hidden'); $('#hintbtn').classList.add('hidden'); }, el);
     function finish() {
       const t = tp(topic); t.practice++; save();
@@ -909,17 +992,34 @@
         <h2>${correct >= GOAL ? 'הגעת לירח!' : 'סיימת את המסע!'}</h2>
         <p>ענית נכון מהניסיון הראשון על <b>${firstTry}</b> מתוך ${asked} שאלות (${pct}%)</p>
         <p class="big">⭐ +${earned}</p>
+        <div class="card feel" id="feel">
+          <h3>איך היה לך הסבב? 🤔</h3>
+          <div class="row">
+            <button class="btn feel-b" data-f="1"><span class="fe">😊</span>קל</button>
+            <button class="btn feel-b" data-f="2"><span class="fe">😐</span>בינוני</button>
+            <button class="btn feel-b" data-f="3"><span class="fe">😓</span>קשה</button>
+          </div>
+          <div class="feel-msg" id="feelmsg"></div>
+        </div>
         <div class="row center">
-          <button class="btn primary" id="again">🔁 עוד סיבוב</button>
+          <button class="btn" id="again">🔁 עוד סיבוב</button>
           <button class="btn" id="test">📝 למבחן</button>
           <button class="btn ghost" id="topic">חזרה לנושא</button>
         </div></div>`);
+      on('[data-f]', (e, b) => {
+        $$('#feel [data-f]').forEach(x => (x.disabled = true));
+        b.classList.add('primary');
+        const r = applyFeel(topic, +b.dataset.f, [...used], pct, onlySkills);
+        $('#feelmsg').innerHTML = r.msg + '<br><span class="muted small">הסבב הבא מתחיל עוד רגע… 🚀</span>';
+        say(r.msg, 'happy');
+        timers.push(setTimeout(() => startRocket(topic, r.only, r.intro), 2600));
+      });
       say(pct >= 80 ? `${g('את', 'אתה')} ${g('מוכנה', 'מוכן')} למבחן! 🏆` : pct >= 50 ? 'התקדמות יפה! עוד סיבוב ותהיו מקצוענים 💪' : `${g('את', 'אתה')} ${g('לומדת ומשתפרת', 'לומד ומשתפר')} בכל סיבוב 🌱 בסיבוב הבא אתן יותר שאלות על מה שקשה.`, 'wow', true);
       on('#again', () => startRocket(topic, onlySkills));
       on('#test', () => screenTestIntro(topic));
       on('#topic', () => screenTopic(topic));
     }
-    say(onlySkills ? 'תרגול ממוקד – ככה מתחזקים! 💪' : `${g('יוצאת', 'יוצא')} לחלל! כל תשובה נכונה מקרבת את הרקטה לירח 🌙`, 'happy');
+    say(intro ? intro : onlySkills ? 'תרגול ממוקד – ככה מתחזקים! 💪' : `${g('יוצאת', 'יוצא')} לחלל! כל תשובה נכונה מקרבת את הרקטה לירח 🌙`, 'happy');
     updateHud(); next();
   }
 
@@ -937,7 +1037,7 @@
     on('#back', () => screenPracticeMenu(topic), el);
     function next() {
       skill = pickSkill(topic);
-      q = topic.generate(skill, sk(topic, skill).level);
+      q = gen(topic, skill, sk(topic, skill).level);
       MG._q = q;
       qT0 = Date.now();
       $('#qtext').innerHTML = q.text;
@@ -1016,11 +1116,12 @@
         <div id="ans"></div><div id="flash" class="flash"></div>
       </div>`, 'game');
     on('#back', () => { if (confirm('לצאת מהמבחן? ההתקדמות במבחן לא תישמר.')) screenTopic(topic); }, el);
+    MG.calc.lock(true);
     on('#scratchbtn', () => MG.scratch.open(), el);
     function next() {
       if (i >= plan.length) return finish();
       const [skill, level] = plan[i];
-      const q = topic.generate(skill, level);
+      const q = gen(topic, skill, level);
       MG._q = q;
       const t0 = Date.now();
       $('#qn').textContent = i + 1;
@@ -1029,7 +1130,7 @@
       $('#qtext').innerHTML = q.text;
       const ans = $('#ans');
       ans.innerHTML = answerArea(q, 'keypad');
-      MG.scratch.newQuestion(q.text + (q.vertical ? U.vertical(q.vertical[0], q.vertical[1]) : ''));
+      newQ(q.text + (q.vertical ? U.vertical(q.vertical[0], q.vertical[1]) : ''));
       const submit = (v) => {
         const ok = isRight(q, v);
         results.push({ q, given: v, ok });
@@ -1296,6 +1397,8 @@
       const sec = es.reduce((a, e) => a + Math.min(e.ms || 0, 120000), 0) / 1000;
       return { t, n, wrong: es.filter(e => !e.ok).length, acc: accOf(es), recentA, state, trend, sec };
     });
+    const calcN = log.filter(e => e.calc).length;
+    if (calcN) guess.text += ` 🧮 המחשבון שימש ב-${calcN} תרגילים (${Math.round(calcN / log.length * 100)}% מהתשובות).`;
     return { totalSec, weekSec, week, activeDays, answered: log.length, correct, wrong: log.length - correct, guess, median, topics };
   }
   function weekChart(week) {
@@ -1311,6 +1414,17 @@
   }
   function kpi(icon, val, label, sub) {
     return `<div class="kpi"><div class="kpi-i">${icon}</div><div class="kpi-v">${val}</div><div class="kpi-l">${label}</div>${sub ? `<div class="kpi-s">${sub}</div>` : ''}</div>`;
+  }
+  // מה הילד/ה אמר/ה בסוף סבבי תרגול (קל / בינוני / קשה)
+  function feelSummary(p) {
+    const FE = { 1: '😊 קל', 2: '😐 בינוני', 3: '😓 קשה' };
+    const rows = MG.topics.map(t => {
+      const f = ((p.topics || {})[t.id] || {}).feel || [];
+      if (!f.length) return '';
+      const last = f.slice(-5);
+      return `<li>${t.icon} ${t.title}: ${last.map(x => `<span title="${new Date(x.t).toLocaleDateString('he-IL')} · ${x.pct}% נכון בניסיון ראשון">${FE[x.f]}</span>`).join(' ← ')}</li>`;
+    }).filter(Boolean);
+    return rows.length ? `<div class="rep-feel"><b>💬 איך הרגיש בסוף התרגול</b> <span class="muted small">(5 האחרונים, מהישן לחדש)</span><ul>${rows.join('')}</ul></div>` : '';
   }
   function parentReport(p) {
     const A = analyze(p);
@@ -1338,6 +1452,7 @@
         ${up.length ? `<p class="rep-mid">📈 <b>רואים שיפור:</b> ${list(up)}</p>` : ''}
         ${weak.length ? `<p class="rep-weak">🔸 <b>עדיין צריך חיזוק:</b> ${list(weak)}</p>` : ''}
         ${down.length ? `<p class="rep-weak">📉 <b>ירידה לאחרונה:</b> ${list(down)}</p>` : ''}
+        ${feelSummary(p)}
         <p class="muted small">"דיוק אחרון" = 20 התשובות האחרונות בנושא. "מגמה" משווה את החצי הראשון של התשובות לחצי השני.</p>
       </div>
       ${old.styleHtml}
@@ -1416,13 +1531,14 @@
         <div id="ans"></div><div id="flash" class="flash"></div>
       </div>`, 'game');
     on('#back', () => { if (confirm('לצאת? המבחן יחכה לך כאן ותוכל/י להתחיל מחדש.')) screenHome(); }, el);
+    MG.calc.lock(true);
     on('#scratchbtn', () => MG.scratch.open(), el);
     say(`מבחן מאבא/אמא! ${g('קראי', 'קרא')} כל שאלה בעיון. אני ${g('מאמין', 'מאמין')} בך 💪`, 'happy');
     function next() {
       if (i >= items.length) return finish();
       const it = items[i];
       const topic = MG.topics.find(t => t.id === it.tid);
-      const q = topic.generate(it.skill, it.lv);
+      const q = gen(topic, it.skill, it.lv);
       MG._q = q;
       const t0 = Date.now();
       $('#qn').textContent = i + 1;
@@ -1432,7 +1548,7 @@
       $('#qtext').innerHTML = q.text;
       const ans = $('#ans');
       ans.innerHTML = answerArea(q, 'keypad');
-      MG.scratch.newQuestion(q.text + (q.vertical ? U.vertical(q.vertical[0], q.vertical[1]) : ''));
+      newQ(q.text + (q.vertical ? U.vertical(q.vertical[0], q.vertical[1]) : ''));
       bindAnswer(ans, q, 'keypad', v => {
         const ok = isRight(q, v), ms = Date.now() - t0;
         results.push({ topic, q, given: v, ok, ms });
@@ -1632,6 +1748,11 @@
       ${builderSection()}
       ${receivedSection()}
       <div class="panel">
+        <h3>⚙️ הגדרות תרגול</h3>
+        <label class="setting"><input type="checkbox" id="cap100" ${S.cap100 !== false ? 'checked' : ''}> תרגילים עם מספרים עד 100 בלבד</label>
+        <p class="muted small">כשמסומן, התרגילים והמבחנים לא עוברים את 100. בכפל במאונך יופיעו רק תרגילים שהתוצאה שלהם עד 100, והחלקים "תלת-ספרתי × חד-ספרתי" ו"דו-ספרתי × דו-ספרתי" יחכו עד שתבטלו את הסימון. במבנה עשרוני (עשיריות, מאיות, אלפיות) אין הגבלה.</p>
+      </div>
+      <div class="panel">
         <h3>📲 העברת התקדמות למכשיר אחר</h3>
         <p class="muted small">ההתקדמות נשמרת בדפדפן של המכשיר. כדי לעבור למכשיר אחר: צרו קוד, פתחו את המשחק במכשיר השני, היכנסו לאזור ההורים והדביקו.</p>
         <div class="row"><button class="btn" id="export">📤 יצירת קוד העברה</button><button class="btn" id="import">📥 טעינת קוד</button></div>
@@ -1644,6 +1765,8 @@
       </div>`);
     on('#back', () => screenProfiles(), el);
     bindBuilder(el);
+    const cap = $('#cap100', el);
+    if (cap) cap.addEventListener('change', () => { S.cap100 = cap.checked; save(); });
     on('[data-del]', (e, b) => {
       const p = S.profiles.find(x => x.id === b.dataset.del);
       if (confirm(`למחוק את ${p.name} וכל ההתקדמות?`)) { S.profiles = S.profiles.filter(x => x !== p); save(); screenParents(); }
@@ -1675,6 +1798,7 @@
   function init() {
     $('#tb-home').addEventListener('click', () => { SFX.click(); screenHome(); });
     $('#tb-scratch').addEventListener('click', () => { SFX.click(); MG.scratch.toggle(); });
+    $('#tb-calc').addEventListener('click', () => { SFX.click(); MG.calc.toggle(); });
     $('#tb-sound').addEventListener('click', () => { S.sound = !S.sound; save(); updateTopbar(); SFX.click(); });
     $('#tb-name').addEventListener('click', () => screenProfiles());
     $('#buddy .bubble').addEventListener('click', e => { e.stopPropagation(); e.currentTarget.classList.add('hide'); });
